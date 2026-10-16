@@ -306,6 +306,7 @@ function plan_band_acquisition(
     sampling_freq,
     acq_doppler_resolutions;
     prns = nothing,
+    min_doppler_coverage = nothing,
 )
     signals = as_signals(signals)
 
@@ -339,6 +340,7 @@ function plan_band_acquisition(
                 float(sampling_freq),
                 signal_prns;
                 max_doppler_bin_spacing = acq_doppler_resolution,
+                _doppler_coverage_kwargs(min_doppler_coverage)...,
             )
         end,
     )
@@ -349,6 +351,11 @@ function plan_band_acquisition(
 
     return signals, acq_plans, num_samples_for_acquisition
 end
+
+# `plan_acquire`'s Doppler span: its own default unless the caller widens it (a
+# front end whose oscillator is far off puts the satellites outside it).
+_doppler_coverage_kwargs(::Nothing) = (;)
+_doppler_coverage_kwargs(coverage) = (; min_doppler_coverage = coverage)
 
 # Whether the processing loop emits the state `process` just produced from `previous_state`.
 # Output follows the navigation solution: `process` moves `last_time_pvt_ran`
