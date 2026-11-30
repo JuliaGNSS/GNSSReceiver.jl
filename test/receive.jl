@@ -263,7 +263,7 @@ end
     # A new solution is emitted right away, however recently the last output went out.
     @test emits(state(0.204u"s", 0.2u"s"), state(0.2u"s", 0.1u"s"), 0.104u"s")
     # Between solutions nothing is emitted, even once a full interval has passed since
-    # the last output — the old timer fired here and emitted a stale fix.
+    # the last output: a timer firing here would emit a stale fix.
     @test !emits(state(0.208u"s", 0.1u"s"), state(0.204u"s", 0.1u"s"), 0.104u"s")
     # Without solutions (vector tracking before its first cycle) a timer still emits,
     # 1.5 intervals after the last output.

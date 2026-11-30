@@ -183,20 +183,11 @@ let
         # to sub-mm / sub-ppm per element type; the tolerances absorb float-arithmetic
         # drift and the float-vs-integer correlator's carrier-replica quantisation.
         # Recording: Sep 10, 2017, Oegstgeest, NL (52.177°N 4.490°E, ~74 m).
-        # Baseline captured under PositionVelocityTime 5.0.3, whose Niell tropospheric
-        # mapping moved the fix (+0.35, +0.29, +1.14) m against the 5.0.0 capture — the
-        # mostly-vertical shift a mapping-function change produces.
         expected_position = [3.9074087926e6, 3.0683836901e5, 5.0149608655e6]   # ECEF metres
-        # Velocity re-captured under TrackingLoops 5, whose carrier loops pull in at 50 Hz and
-        # narrow to 18 Hz on phase lock: the stationary receiver's final velocity moves from
-        # TrackingLoops 4's (0.11, 0.08, 0.73) m/s, at a flat 18 Hz, to (0.53, -0.06, 0.66)
-        # m/s — a different draw of the same noise, well inside the 1 m/s tolerance either way.
-        # TrackingLoops 6 leaves the scalar loops as they were, and it reads the same there.
-        # Under TrackingLoops 3, whose loops ran at an effective ~100 Hz, it was
-        # (0.61, 0.21, 3.58) m/s.
+        # The stationary receiver's final velocity is the carrier loops' noise, a draw well
+        # inside the 1 m/s tolerance.
         expected_velocity = [0.535, -0.064, 0.655]                             # m/s
-        # Final-fix epoch: the last scalar solve now falls on the 100 ms grid instead of a
-        # drifting 100 / 104 ms cadence, 47 ms earlier than the 20.697 s captured before.
+        # Final-fix epoch: the last scalar solve falls on the 100 ms grid.
         expected_time = TAIEpoch(2017, 9, 10, 22, 57, 20.650)                  # final-fix epoch (TAI)
         expected_time_correction = -2.0226547144e7                             # receiver clock bias (metres)
         expected_relative_clock_drift = 7.40e-7                                # dimensionless
@@ -205,17 +196,14 @@ let
         expected_hdop = 0.91
         expected_vdop = 1.13
         expected_tdop = 0.72
-        # Baselined on Tracking 7's default estimator, the measured noise reference. It
-        # reads a median 1.0 dB above the NWPR numbers these replaced (+2.4 dB on PRN 13,
-        # -1.0 on PRN 28), because it divides by a floor measured through the same despread
-        # rather than by one inferred from a ~5 ms coherent sum of the prompt: the residual
-        # loop phase noise inside that window used to be charged to the signal, and PRN 13 —
-        # the least steadily tracked of the eleven — was charged the most.
+        # Baselined on Tracking's default estimator, the measured noise reference, which
+        # divides by a floor measured through the same despread rather than one inferred
+        # from the prompts.
         #
-        # One baseline for both backends, and now a sharp one: the two agree to 0.02 dB,
-        # where they used to differ by ~1. The reference despreads through each backend's
-        # own quantiser, so the integer backend's quantisation loss lands in the numerator
-        # and the denominator alike and cancels, instead of showing up as a CN0 difference.
+        # One baseline for both backends: the two agree to 0.02 dB. The reference despreads
+        # through each backend's own quantiser, so the integer backend's quantisation loss
+        # lands in the numerator and the denominator alike and cancels, instead of showing
+        # up as a CN0 difference.
         expected_cn0_dbhz = Dict(
             5 => 51.7, 7 => 42.4, 8 => 41.3, 13 => 47.4, 15 => 49.4,
             18 => 41.0, 20 => 43.8, 21 => 43.3, 24 => 41.1, 28 => 48.7, 30 => 48.9,
@@ -432,12 +420,10 @@ let
         @test isapprox(pvt.position[3], expected_position[3], atol = 10.0)
 
         # Stationary receiver: the filter's velocity is noise-level. Asserted on the median
-        # over the whole vector-tracking run, since a single epoch is one draw of that noise,
-        # and the final fix gets a looser bound. Under TrackingLoops 6, which sets a vector-loop
-        # member's carrier NCO from the navigation filter alone, the median speed is ~0.06 m/s
-        # and the final ~0.25 m/s. Under TrackingLoops 4 and 5, which ran that carrier on an
-        # 18 Hz loop, they were ~0.26 and ~0.66 m/s; under TrackingLoops 3, whose carrier
-        # loops ran 5–6× wider, ~1.3 and ~2.7 m/s.
+        # over the whole vector-tracking run, since a single epoch is one draw of that
+        # noise, and the final fix gets a looser bound. With a vector-loop member's carrier
+        # NCO set from the navigation filter alone, the median speed is ~0.06 m/s and the
+        # final ~0.25 m/s.
         median_speed = sort(vt_speeds)[cld(length(vt_speeds), 2)]
         @info "Vector tracking speed" median_speed final_speed = vt_speeds[end]
         @test median_speed < 2.0

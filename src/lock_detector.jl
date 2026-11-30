@@ -19,10 +19,9 @@ steady-state out-of-lock dwells — measure how much of a detector's own statist
 seen. Both statistics are built record by record (the C/N0 of each record; the phase-lock
 indicator's averages, which TrackingLoops advances once per record), and a record is one
 primary code period `T`, so these are counts of `T`: the same count then means the same
-amount of evidence on every signal, and the GPS L1 C/A values are reproduced exactly
-(`T = 1 ms`, so 200 code periods *is* 200 ms). In seconds they would not: the 200 ms dwell
-this receiver once allowed was only 50 records on Galileo E1B and 20 on GPS L1C-D, which is why
-lock detection failed on the slower signals while GPS L1 C/A looked fine.
+amount of evidence on every signal (on GPS L1 C/A, `T = 1 ms`, so 200 code periods *is*
+200 ms). In seconds it would not: a 200 ms dwell is only 50 records on Galileo E1B and 20 on
+GPS L1C-D, too few for the detectors to tell a fade from a lost signal on the slower codes.
 
 **Handover settling** — how long the pull-in stage lasts, how much out-of-lock time it
 tolerates, and when a satellite may be ranged on — waits for the tracking loops to walk the
@@ -31,15 +30,15 @@ the integration time, not as a multiple of `1/T`; and the code loop, which rangi
 runs at 1 Hz on every signal here, so its time constant is one second whatever the code
 period:
 
-| signal | `T` | carrier `B_L`, pull-in → locked | code `B_L` | `1/B_L` code |
+| signal | `T` | carrier `B_n`, pull-in → locked | code `B_n` | `1/B_n` code |
 |---|---|---|---|---|
 | GPS L1 C/A | 1 ms | 50 Hz → 18 Hz | 1 Hz | 1 s |
 | Galileo E1B | 4 ms | 22.5 Hz → 18 Hz | 1 Hz | 1 s |
 | GPS L1C-D | 10 ms | 9 Hz → 9 Hz | 1 Hz | 1 s |
 
-So these timings are durations. Counted in code periods, as they were while TrackingLoops
-sized every bandwidth at `B_L·T ≈ 0.018`, they made a Galileo E1B satellite wait 2.7 s and a
-GPS L1C-D one 6.8 s before ranging, long after its code loop had settled.
+So these timings are durations. Counted in code periods, they would make a Galileo E1B
+satellite wait four times and a GPS L1C-D one ten times as long as a GPS L1 C/A satellite
+before ranging, although their code loops settle in the same second.
 
 Every detector takes a `reference_integration_time` — one primary code period of the signal it
 runs on, which the receiver passes from `primary_code_period` — for its evidence counts. The
@@ -70,7 +69,7 @@ phase-lock indicator reads near zero.
 Measured on synthetic handovers at this receiver's own worst-case residual — half an
 acquisition bin of Doppler (125 Hz on GPS L1 C/A, 31 Hz on Galileo E1B, 12.5 Hz on GPS L1C-D)
 and half a sample of code phase (0.25, 0.042 and 0.062 chip at 2.048, 12.288 and 8.192 MHz) —
-under TrackingLoops 5's staged carrier loop, the code detector's peak accumulated out-of-lock
+under TrackingLoops' staged carrier loop, the code detector's peak accumulated out-of-lock
 time is small for a satellite with margin: at most 28 ms on GPS L1 C/A from 34 dBHz up, none
 on Galileo E1B from 31 dBHz up, and none on GPS L1C-D from 32 dBHz up. Nearer the 30 dBHz
 threshold it grows — 0.51 s on GPS L1C-D at 31 dBHz, and up to 320 ms on GPS L1 C/A at 32 dBHz
@@ -126,7 +125,7 @@ something different and slower: the **code loop** to have settled. Those two con
 measurement shows one threshold cannot serve both.
 
 C/N0 recovers well before the code phase does — on BPSK the prompt only loses `1 − |Δτ|`, so a
-GPS L1 C/A satellite reads healthy almost immediately while its DLL (`1/B_L` = 1 s) is still
+GPS L1 C/A satellite reads healthy almost immediately while its DLL (`1/B_n` = 1 s) is still
 walking the handover error in. Measured at the same 0.25-chip handover, the residual code
 phase at 34 to 38 dBHz is 0.16 to 0.20 chip after 200 ms — **47 to 59 m of pseudorange
 error** — falling to 0.02 to 0.11 chip, 6 to 32 m, by 600 ms. So there are two latches over
@@ -191,7 +190,7 @@ disturbance recurring faster than the clean run still leaves the clock at zero b
 disturbances, whereas a channel failing steadily enough never to pay its debt off is dropped
 by `is_in_lock` rather than admitted here.
 
-Two code-loop time constants (`1/B_L` = 1 s) rather than anything shorter,
+Two code-loop time constants (`1/B_n` = 1 s) rather than anything shorter,
 because the backstop admits a measurement it has not seen clean evidence for, and what the
 DLL's convergence depends on is *elapsed* time, not clean-run length. What it concedes is
 thermal jitter on a marginal satellite's code phase, not a handover bias: for the default 1 Hz
@@ -244,10 +243,10 @@ period of the signal the detector runs on, and whose handover timings — `pull_
 `pull_in_out_of_lock_time`, `ranging_confirm_time` and `ranging_pull_in_time` — are durations
 (see [`AbstractLockDetector`](@ref) for why the two differ).
 
-The defaults are sized from measured handover transients (see the type's docstring) and, for a
-1 ms code period, reproduce this receiver's historical absolute timings: an 80 ms warm-up, a
-200 ms steady-state dwell, a 600 ms pull-in allowance over an 800 ms window, and ranging after
-600 ms of clean evidence or a 2 s backstop.
+The defaults are sized from measured handover transients (see the type's docstring); for a
+1 ms code period they are an 80 ms warm-up, a 200 ms steady-state dwell, a 600 ms pull-in
+allowance over an 800 ms window, and ranging after 600 ms of clean evidence or a 2 s
+backstop.
 
 Three floors are applied, in the constructor body rather than in the keyword defaults, so
 they hold for every caller rather than only for one that leaves the keyword alone:
@@ -507,12 +506,11 @@ receiver never raises it, so every record is currently one code block and the cr
 exactly `cn0_threshold` — the `N > 1` behaviour above only engages once that is plumbed
 through.
 
-The estimate itself comes from Tracking's default CN0 estimator, which as of Tracking 7 is
-the measured noise reference (`NoiseRefCN0Estimator`): each record's prompt power is divided
-by a noise density Tracking measures by despreading the signal's own code at a randomised
-phase, through the same correlator the satellites go through. `cn0_threshold` is unchanged
-in units and meaning, but the number it is compared against is a different — and better
-behaved — statistic:
+The estimate itself comes from Tracking's default CN0 estimator, the measured noise
+reference (`NoiseRefCN0Estimator`): each record's prompt power is divided by a noise density
+Tracking measures by despreading the signal's own code at a randomised phase, through the
+same correlator the satellites go through. Against an estimator that infers its floor from
+the prompts themselves, that is the better behaved statistic for the threshold:
 
   - it has no noise-only floor to clear. The moment ratio manufactured signal power out of
     noise, reporting a median of ~27.6 dB-Hz on pure noise, so a threshold below ~30 dB-Hz
@@ -525,11 +523,10 @@ behaved — statistic:
   - it reads the true CN0 rather than a biased one, because the floor is measured instead of
     inferred from the same prompts. In the synthetic model the tests drive (a perfectly
     phase-locked prompt in unit-power noise) it lands within 0.1 dB of the truth from
-    25 dB-Hz up, where the moment ratio reads 2.9 dB high at 25 dB-Hz. On the ION reference
-    recording it reads a median 1.0 dB above what the narrowband/wideband ratio (Tracking
-    6's default) reported, and up to 2.4 dB on the least steadily tracked satellite: that
-    estimator summed ~5 ms of prompts coherently and charged the loop's residual phase noise
-    to the signal, and this one does not;
+    25 dB-Hz up, where the moment ratio reads 2.9 dB high at 25 dB-Hz. A narrowband/wideband
+    ratio, which sums ~5 ms of prompts coherently, charges the loop's residual phase noise
+    to the signal: on the ION reference recording it reads a median 1.0 dB below the noise
+    reference, and up to 2.4 dB below on the least steadily tracked satellite;
   - `T` is applied per record, as the record is folded, rather than when the estimate is
     read. That changes nothing for the detector — it multiplies the record's own `T` back in
     either way — but it does mean `estimate_cn0` reports the same true CN0 whatever the
