@@ -39,7 +39,7 @@ const SUITE = BenchmarkGroup()
 # speedup, present on both revisions, so it is not a base/head difference.
 const SIGNAL_URL = "https://sdr.ion.org/RTL_SDR/RTLSDR_Bands-L1.uint8"
 const SAMPLING_FREQ = 2.048e6u"Hz"
-const SYSTEM = GPSL1CA()
+const SIGNAL = GPSL1CA()
 const INTERM_FREQ = 0.0u"Hz"
 const CHUNK = Int(upreferred(SAMPLING_FREQ * 4u"ms"))        # 8192 samples per process() call
 const ACQ_CODE_CYCLES = 10        # 10 ms coherent integration locks the full healthy set
@@ -51,31 +51,32 @@ const N_1S = floor(Int, upreferred(SAMPLING_FREQ * 1u"s") / CHUNK)   # 250 chunk
 const MAX_SECONDS = 45
 const N_CHUNKS = floor(Int, upreferred(SAMPLING_FREQ * (MAX_SECONDS * u"s")) / CHUNK)
 
-const NEVER = 1_000_000u"s"       # acquire_every large enough that (re)acquisition never fires
+# An acquisition interval long enough that (re)acquisition never fires.
+const NEVER = 1_000_000u"s"
 # Realistic periodic-acquisition cadence, used both for the setup pre-roll and for
 # the acquisition-stage timed run (so the acquisition-stage second contains a real
 # `acquire!` event, as at cold start).
-const ACQUIRE_EVERY = 10u"s"
+const ACQUISITION_INTERVAL = 10u"s"
 
 const STAGE_LABEL = "$(uconvert(u"s", N_1S * CHUNK / SAMPLING_FREQ)) signal"
 
 # Coherent integration time (ACQ_CODE_CYCLES code periods) — the main driver of
 # `acquire!` cost, so it goes in the acquisition benchmark's label. Derived from
-# the system's code length / chip rate rather than hard-coded.
+# the signal's code length / chip rate rather than hard-coded.
 const COHERENT_INTEGRATION =
-    uconvert(u"ms", ACQ_CODE_CYCLES * get_code_length(SYSTEM) / get_code_frequency(SYSTEM))
+    uconvert(u"ms", ACQ_CODE_CYCLES * get_code_length(SIGNAL) / get_code_frequency(SIGNAL))
 
 const DC = Tracking.CPUThreadedDownconvertAndCorrelator()
 
 # Fast integer backend for the `Complex{Int16}` benchmark variants, passed
-# explicitly (unlike `receive`, `process` doesn't auto-select). `max_meas = 2^7`
+# explicitly (unlike `receive`, `process` doesn't auto-select). `max_sample_amplitude = 2^7`
 # matches the 8-bit ION source recentred on 128. Available on both revisions, so the
 # Int16 rows compare like-for-like across base/head and the float-vs-Int16 gap within a
 # column is the integer-backend speedup.
 const DC_INT16 = Tracking.Int16ThreadedDownconvertAndCorrelator(2^7)
 
 # Single-threaded integer backend, for the non-threaded `receive` variant (see the
-# receive benchmark below). Same `max_meas = 2^7` as `DC_INT16`.
+# receive benchmark below). Same `max_sample_amplitude = 2^7` as `DC_INT16`.
 const DC_INT16_NOTHREAD = Tracking.Int16DownconvertAndCorrelator(2^7)
 
 # The PVT year keyword is `pvt_approximate_year` up to 6.x and `approximate_year` from 7.0,
@@ -86,35 +87,44 @@ const _YEAR_KEYWORD =
     :approximate_year : :pvt_approximate_year
 _year_keyword() = NamedTuple{(_YEAR_KEYWORD,)}((2017,))
 
-_process(rs, acq_plans, meas, dc; kwargs...) =
+# The acquisition interval is `acquire_every` up to 6.x and `acquisition_interval` from 7.0,
+# read off `process` the same way.
+const _ACQUISITION_INTERVAL_KEYWORD =
+    any(m -> :acquisition_interval in Base.kwarg_decl(m), methods(GNSSReceiver.process)) ?
+    :acquisition_interval : :acquire_every
+_acquisition_interval_keyword(interval) =
+    NamedTuple{(_ACQUISITION_INTERVAL_KEYWORD,)}((interval,))
+
+_process(rs, acq_plans, meas, dc; acquisition_interval, kwargs...) =
     process(
         rs,
         acq_plans,
         (meas,),
-        ((SYSTEM,),),
+        ((SIGNAL,),),
         SAMPLING_FREQ,
         (INTERM_FREQ,);
         downconvert_and_correlator = dc,
         num_ants = NumAnts(1),
         _year_keyword()...,
+        _acquisition_interval_keyword(acquisition_interval)...,
         kwargs...,
     )
 
 function make_receiver_and_plan(::Type{T}) where {T}
     nacq = round(
         Int,
-        get_code_length(SYSTEM) * upreferred(SAMPLING_FREQ / get_code_frequency(SYSTEM)) *
+        get_code_length(SIGNAL) * upreferred(SAMPLING_FREQ / get_code_frequency(SIGNAL)) *
         ACQ_CODE_CYCLES,
     )
-    rs = ReceiverState(T, SYSTEM; num_ants = NumAnts(1), num_samples_for_acquisition = nacq)
+    rs = ReceiverState(T, SIGNAL; num_ants = NumAnts(1), num_samples_for_acquisition = nacq)
     plan = Acquisition.plan_acquire(
-        SYSTEM,
+        SIGNAL,
         float(SAMPLING_FREQ),
         collect(1:32);
         num_coherently_integrated_code_periods = ACQ_CODE_CYCLES,
     )
     # Each band selects its plans from a NamedTuple keyed by the group's signal id.
-    acq_plans = NamedTuple{(GNSSReceiver.signal_group_key(SYSTEM),)}((plan,))
+    acq_plans = NamedTuple{(GNSSReceiver.signal_group_key(SIGNAL),)}((plan,))
     return rs, acq_plans
 end
 
@@ -143,7 +153,7 @@ const CHUNKS = load_chunks(N_CHUNKS)
 
 # `Complex{Int16}` copies of the same chunks for the integer-backend variants. The
 # float `CHUNKS` are the 8-bit source recentred on 127.5; round to `Int16` (values
-# within ±128, matching `DC_INT16`'s `max_meas = 2^7`).
+# within ±128, matching `DC_INT16`'s `max_sample_amplitude = 2^7`).
 const CHUNKS_INT16 =
     [complex.(round.(Int16, real.(c)), round.(Int16, imag.(c))) for c in CHUNKS]
 
@@ -155,9 +165,9 @@ const CHUNKS_INT16 =
 # temporaries that `Tracking.track!` builds each chunk, so they get heap-allocated
 # (~4x the real allocation). A `for` loop keeps `process` in one frame where those
 # temporaries are elided, matching real-world `receive` behaviour.
-function run_process(rs, acq_plans, chunks, dc, acquire_every)
+function run_process(rs, acq_plans, chunks, dc, acquisition_interval)
     for c in chunks
-        rs = _process(rs, acq_plans, c, dc; acquire_every)
+        rs = _process(rs, acq_plans, c, dc; acquisition_interval)
     end
     return rs
 end
@@ -179,7 +189,7 @@ function capture_stage_snapshots(::Type{T}, dc, chunks) where {T}
     pvt_snapshot = nothing
     pvt_start = 0
     for (i, c) in enumerate(chunks)
-        rs = _process(rs, acq_plans, c, dc; acquire_every = ACQUIRE_EVERY)
+        rs = _process(rs, acq_plans, c, dc; acquisition_interval = ACQUISITION_INTERVAL)
         # Stage 2 starts once a PVT-capable number of sats (4) are locked and being
         # decoded — but no fix yet (the full ephemeris takes ~30 s to decode).
         if isnothing(track_snapshot) && num_in_lock(rs) >= 4 && !has_fix(rs)
@@ -221,19 +231,19 @@ const STAGES_INT16 = capture_stage_snapshots(Complex{Int16}, DC_INT16, CHUNKS_IN
 # deepcopy per sample makes every measured sample one honest 1 s forward pass.
 
 # ── Stage 1: acquisition ────────────────────────────────────────────────────
-# Fresh receiver, `acquire_every = ACQUIRE_EVERY`: the buffer fills within ~12 ms,
-# `acquire!` searches all 32 PRNs, and the first sats lock — the cold-start second.
+# Fresh receiver, `acquisition_interval = ACQUISITION_INTERVAL`: the buffer fills within
+# ~12 ms, `acquire!` searches all 32 PRNs, and the first sats lock — the cold-start second.
 function bench_acquisition_stage(stages, dc)
     (; acq_plans, acq_snapshot, acq_chunks) = stages
     @benchmarkable(
-        run_process(state, $acq_plans, $acq_chunks, $dc, $ACQUIRE_EVERY),
+        run_process(state, $acq_plans, $acq_chunks, $dc, $ACQUISITION_INTERVAL),
         setup = (state = deepcopy($acq_snapshot)),
         evals = 1,
     )
 end
 
 # ── Stage 2: tracking, pre-decode ───────────────────────────────────────────
-# Sats already locked; `acquire_every = NEVER` so no acquisition fires — pure
+# Sats already locked; `acquisition_interval = NEVER` so no acquisition fires — pure
 # tracking + nav-bit decoding, no PVT yet.
 function bench_tracking_stage(stages, dc)
     (; acq_plans, track_snapshot, track_chunks) = stages
@@ -245,7 +255,7 @@ function bench_tracking_stage(stages, dc)
 end
 
 # ── Stage 3: tracking + PVT ─────────────────────────────────────────────────
-# Post-fix steady state; `acquire_every = NEVER`. Tracking + decoding + `calc_pvt`
+# Post-fix steady state; `acquisition_interval = NEVER`. Tracking + decoding + `calc_pvt`
 # every `pvt_update_interval` (100 ms) → ~10 PVT solves in the 1 s window.
 function bench_pvt_stage(stages, dc)
     (; acq_plans, pvt_snapshot, pvt_chunks) = stages
@@ -294,11 +304,11 @@ function run_receive_cold_start(chunks, dc)
     dc_kw = dc === nothing ? (;) : (; downconvert_and_correlator = dc)
     data_channel = receive(
         measurement_channel,
-        SYSTEM,
+        SIGNAL,
         SAMPLING_FREQ;
         num_ants = NumAnts(1),
-        acquire_every = ACQUIRE_EVERY,
-        max_meas = 2^7,
+        _acquisition_interval_keyword(ACQUISITION_INTERVAL)...,
+        max_sample_amplitude = 2^7,
         dc_kw...,
     )
     GNSSReceiver.consume_channel(_ -> nothing, data_channel)

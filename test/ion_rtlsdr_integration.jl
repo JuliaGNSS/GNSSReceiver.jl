@@ -1,13 +1,13 @@
 # Note: this file is included from runtests.jl which provides all `using` statements.
 # Scratch must be loaded before this file is included.
 
-# Per-type conversion of an offset-binary (I, Q) byte pair into a baseband sample.
-# The recording is 8-bit unsigned with 128 ≈ zero. The float path recentres on the
-# exact 127.5 midscale; the Int16 path recentres on the integer 128 (a 0.5-LSB DC
-# offset the carrier loop removes) and so stays within ±128, making `max_meas = 2^7`
-# exact and on Tracking's fast integer path. The samples are integers either way, so
-# the Int16 element type adds no sample quantisation over the float path — the only
-# difference is the correlator's own carrier-replica quantisation.
+# Per-type conversion of an offset-binary (I, Q) byte pair into a baseband sample. The
+# recording is 8-bit unsigned with 128 ≈ zero. The float path recentres on the exact 127.5
+# midscale; the Int16 path recentres on the integer 128 (a 0.5-LSB DC offset the carrier
+# loop removes) and so stays within ±128, making `max_sample_amplitude = 2^7` exact and on
+# Tracking's fast integer path. The samples are integers either way, so the Int16 element
+# type adds no sample quantisation over the float path — the only difference is the
+# correlator's own carrier-replica quantisation.
 _ion_sample(::Type{ComplexF32}, i::UInt8, q::UInt8) =
     ComplexF32(Float32(i) - 127.5f0, Float32(q) - 127.5f0)
 _ion_sample(::Type{Complex{Int16}}, i::UInt8, q::UInt8) =
@@ -102,8 +102,9 @@ let
     @testset "ION RTL-SDR signal integration test ($type)" for type in
                                                                [ComplexF32, Complex{Int16}]
         sampling_freq = 2.048e6u"Hz"
-        system = GPSL1CA()
-        signal_id = get_signal_id(system)  # :GPSL1CA — the key half of the (signal, prn) tuple
+        signal = GPSL1CA()
+        # :GPSL1CA — the key half of the (signal, prn) tuple
+        signal_id = get_signal_id(signal)
         # 4 ms chunks = 8192 samples at 2.048 MHz
         num_samples = Int(upreferred(sampling_freq * 4u"ms"))
         num_ants = 1
@@ -119,17 +120,17 @@ let
 
         # `approximate_year = 2017` resolves the GPS L1 1024-week rollover for this
         # 2017-09-10 recording (without it, the default `year(now(UTC))` picks the wrong
-        # cycle and reports a date offset by ~19.6 years).
-        # `max_meas = 2^7`: the 8-bit offset-binary samples recentred on 128 have
+        # cycle and reports a date offset by ~19.6 years). `max_sample_amplitude = 2^7`: the
+        # 8-bit offset-binary samples recentred on 128 have
         # |real|/|imag| ≤ 128. Required by (and only used for) the `Complex{Int16}`
         # integer backend; ignored for the `ComplexF32` float backend.
         data_channel = receive(
             measurement_channel,
-            system,
+            signal,
             sampling_freq;
             num_ants = NumAnts(num_ants),
             intermediate_frequency = 0.0u"Hz",
-            max_meas = 2^7,
+            max_sample_amplitude = 2^7,
             approximate_year = 2017,
             write_rinex = type == ComplexF32 ?
                           RinexConfig(;
@@ -278,7 +279,7 @@ let
     # them out).
     @testset "Reacquisition after a mid-stream sample slip" begin
         sampling_freq = 2.048e6u"Hz"
-        system = GPSL1CA()
+        signal = GPSL1CA()
         num_samples = Int(upreferred(sampling_freq * 4u"ms"))
         chunk_time = 4e-3  # seconds of signal per chunk
         # The derived cold-start acquisition (4 ms coherent integration here) locks the
@@ -310,7 +311,7 @@ let
 
         data_channel = receive(
             measurement_channel,
-            system,
+            signal,
             sampling_freq;
             num_ants = NumAnts(1),
             intermediate_frequency = 0.0u"Hz",
@@ -355,7 +356,7 @@ let
         # guards the `uconvert(Hz, …)` normalisation in `process` (regression for the VT
         # first-fix crash). Do not "tidy" this back to Hz.
         sampling_freq = 2.048u"MHz"
-        system = GPSL1CA()
+        signal = GPSL1CA()
         num_samples = Int(upreferred(sampling_freq * 4u"ms"))
 
         measurement_channel = GNSSReceiver.spawn_signal_channel_thread(;
@@ -375,7 +376,7 @@ let
                     receiver_state.track_state.doppler_estimator,
                 ).running,
                 num_vt_sats = count(
-                    state -> state.in_vt_loop,
+                    state -> state.vector_controlled,
                     receiver_state.receiver_sat_states.GPSL1CA,
                 ),
             )
@@ -383,7 +384,7 @@ let
 
         data_channel = receive(
             measurement_channel,
-            system,
+            signal,
             sampling_freq;
             num_ants = NumAnts(1),
             intermediate_frequency = 0.0u"Hz",

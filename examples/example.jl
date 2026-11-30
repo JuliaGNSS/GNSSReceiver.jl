@@ -10,7 +10,7 @@ using GNSSReceiver, GNSSSignals, Unitful, Tracking, SoapySDR
 
 # You'll might want to run it twice for optimal performance.
 gnss_receiver_gui(;
-    system = GPSL1CA(),
+    signal = GPSL1CA(),
     sampling_frequency = 2e6u"Hz",
     chunk_time = 4u"ms", # Duration of each processing chunk (tracking granularity / latency); the acquisition coherent-integration length is chosen internally
     run_time = 40u"s",

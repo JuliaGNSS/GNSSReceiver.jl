@@ -7,8 +7,9 @@
 # recovers the whole cycles.
 
 """
-    CarrierPhaseAccumulator(fractional, doppler, runtime, chunk; interm_freq = 0.0,
-                            polarity = 0, correction = 0.0, in_vector_loop = false)
+    CarrierPhaseAccumulator(fractional, doppler, runtime, chunk;
+                            intermediate_frequency = 0.0, polarity = 0, correction = 0.0,
+                            vector_controlled = false)
 
 Continuous carrier phase of one tracking arc of one satellite, in cycles, against the
 receiver's oscillator (`update_clock_phase!` takes its drift out). Advanced once per processed
@@ -35,7 +36,7 @@ mutable struct CarrierPhaseAccumulator
     # the carrier: the residual PLL's estimate of that [cycles, every cycle counted] at the
     # latest chunk's end, `0` out of the vector loop. And whether the satellite was in it.
     correction::Float64
-    in_vector_loop::Bool
+    vector_controlled::Bool
     # The carrier's polarity against the replica, latched for the arc (`0` until known):
     # `-1` where the Costas loop locked half a cycle off it (see `carrier_polarity`).
     polarity::Int8
@@ -59,19 +60,19 @@ CarrierPhaseAccumulator(
     doppler,
     runtime,
     chunk;
-    interm_freq = 0.0,
+    intermediate_frequency = 0.0,
     polarity = 0,
     correction = 0.0,
-    in_vector_loop = false,
+    vector_controlled = false,
 ) = CarrierPhaseAccumulator(
     fractional,
     doppler,
     runtime,
     chunk,
     0.0,
-    rem(fractional - interm_freq * runtime, 1.0, RoundNearest),
+    rem(fractional - intermediate_frequency * runtime, 1.0, RoundNearest),
     correction,
-    in_vector_loop,
+    vector_controlled,
     Int8(polarity),
     NaN,
     true,

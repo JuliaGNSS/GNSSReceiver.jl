@@ -205,18 +205,18 @@ function view(m::ReceiverModel, f::Frame)
     # Vector-tracking badge, coloured by state: green while the navigation filter is closing
     # the loops, yellow while enabled but not yet running ("armed"), and nothing at all when
     # VT is disabled. The count reads measured/loop — the satellites whose measurements
-    # determined this solution (`pvt.sats`, the same set the fix-quality table counts) out of
-    # the loop's total membership (the `in_vt_loop` flags of this same frame), the difference
-    # being members coasted through an obscuration. One number for both would hide exactly
-    # that.
+    # determined this solution (`pvt.sats`, the same set the fix-quality table counts) out
+    # of the loop's total membership (the `vector_controlled` flags of this same frame), the
+    # difference being members coasted through an obscuration. One number for both would
+    # hide exactly that.
     vt = gui_data === nothing ? nothing : gui_data.vt
     if vt !== nothing
-        num_members = count(sat -> sat.in_vt_loop, gui_data.sat_data)
-        # Non-zero only while the filter is (or has recently been) propagating on its dynamics
-        # alone: the starvation watchdog grows this whenever an epoch could not determine the
-        # navigation state and pays it back at half rate afterwards, so it is an "unsolvable
-        # for about this long" figure rather than a stopwatch — shown only while it is running
-        # up, and dropped from the badge as soon as it is back to zero.
+        num_members = count(sat -> sat.vector_controlled, gui_data.sat_data)
+        # Non-zero only while the filter is (or has recently been) propagating on its
+        # dynamics alone: the starvation watchdog grows this whenever an epoch could not
+        # determine the navigation state and pays it back at half rate afterwards, so it is
+        # an "unsolvable for about this long" figure rather than a stopwatch — shown only
+        # while it is running up, and dropped from the badge as soon as it is back to zero.
         coasting = vt.time_with_insufficient_meas > 0.0s ?
             ", propagating $(round(ustrip(s, vt.time_with_insufficient_meas); digits = 1)) s" :
             ""
@@ -271,13 +271,13 @@ function _paint_plot!(buf, area::Rect, str::AbstractString)
     return
 end
 
-# CN0 in dBHz as a plain rounded number, floored at the 0 dB (1 Hz) baseline — the same
-# reference an `Inf` CN0 got in the old GUI. `barplot` throws on anything negative or
-# non-finite ("all values have to be ≥ 0"), and both are reachable for a satellite the
-# detectors are still holding: Tracking's CN0 estimator reports `-Inf dBHz` for "no
-# detectable signal" and a negative dBHz figure just above that (any CN0 under 1 Hz),
-# while `Inf`/`NaN` come from a degenerate prompt buffer. Such a satellite draws an empty
-# bar instead of taking the whole panel — and with it the dashboard — down.
+# CN0 in dBHz as a plain rounded number, floored at the 0 dB (1 Hz) baseline. `barplot`
+# throws on anything negative or non-finite ("all values have to be ≥ 0"), and both are
+# reachable for a satellite the detectors are still holding: Tracking's CN0 estimator
+# reports `-Inf dBHz` for "no detectable signal" and a negative dBHz figure just above that
+# (any CN0 under 1 Hz), while `Inf`/`NaN` come from a degenerate prompt buffer. Such a
+# satellite draws an empty bar instead of taking the whole panel — and with it the dashboard
+# — down.
 function _cn0_db(cn0)
     db = 10 * log10(Unitful.linear(cn0) / Hz)
     isfinite(db) ? max(round(db; digits = 1), 0.0) : 0.0
@@ -306,14 +306,14 @@ _sat_bar_color(sat) =
 
 function _render_cn0(buf, area::Rect, gui_data, num_dots)
     # One marker column carries both memberships, which are different sets: the vector loop
-    # (`in_vt_loop`) and the satellites whose measurements determined this fix (`pvt.sats`).
-    # A loop member missing from `pvt.sats` was coasted through this update — the case worth
-    # seeing — so it gets its own glyph rather than sharing `*`. Without VT only the fix
-    # membership is left to show. Legends ride in the panel title and appear only once some
-    # satellite carries the mark, so a quiet receiver adds no chrome.
+    # (`vector_controlled`) and the satellites whose measurements determined this fix
+    # (`pvt.sats`). A loop member missing from `pvt.sats` was coasted through this update —
+    # the case worth seeing — so it gets its own glyph rather than sharing `*`. Without VT
+    # only the fix membership is left to show. Legends ride in the panel title and appear
+    # only once some satellite carries the mark, so a quiet receiver adds no chrome.
     vt_on = gui_data !== nothing && gui_data.vt !== nothing
     in_fix = gui_data === nothing ? Set{Tuple{Symbol,Int}}() : Set(keys(gui_data.pvt.sats))
-    title = if vt_on && any(sd -> sd.in_vt_loop, values(gui_data.sat_data))
+    title = if vt_on && any(sd -> sd.vector_controlled, values(gui_data.sat_data))
         CN0_PANEL_TITLE_SHORT * "  (* VT+fix, ∘ VT coasted, · fix)"
     elseif !isempty(in_fix)
         CN0_PANEL_TITLE_SHORT * "  (· = in fix)"
@@ -331,9 +331,9 @@ function _render_cn0(buf, area::Rect, gui_data, num_dots)
     # `_sat_bar_color`. The mark goes right after the PRN (`G03* L1`), with a
     # blank in that column for an unmarked bar, so no space precedes it, all labels stay one
     # width, and `barplot`'s right-justification keeps the PRN/band columns aligned.
-    # `sat_label` is `<sys><2-digit prn> <3-char band>`, so the mark goes at index 4. The column
-    # is spent only when something could occupy it — a receiver still searching keeps the space
-    # for the bars.
+    # `sat_label` is `<letter><2-digit prn> <3-char band>`, so the mark goes at index 4. The
+    # column is spent only when something could occupy it — a receiver still searching keeps
+    # the space for the bars.
     marking = vt_on || !isempty(in_fix)
     sorted_keys = sort(collect(keys(gui_data.sat_data)); by = sat_sort_key)
     # `barplot` draws one row per bar between a leading and a trailing blank row, and
@@ -354,7 +354,7 @@ function _render_cn0(buf, area::Rect, gui_data, num_dots)
     labels = map(shown_keys) do key
         lbl = sat_label(key...)
         marking || return lbl
-        mark = if vt_on && gui_data.sat_data[key].in_vt_loop
+        mark = if vt_on && gui_data.sat_data[key].vector_controlled
             key in in_fix ? "*" : "∘"
         elseif key in in_fix
             "·"
@@ -433,14 +433,14 @@ function _render_skyplot(buf, area::Rect, gui_data, num_dots)
     point_colors = Symbol[]
     for (key, info) in pairs(pvt.sats)
         signal_id, prn = key
-        system = constellation_of(signal_id)
-        (system, prn) in seen && continue
-        push!(seen, (system, prn))
+        constellation = constellation_of(signal_id)
+        (constellation, prn) in seen && continue
+        push!(seen, (constellation, prn))
         enu = get_sat_enu(pvt.position, info.position)
         push!(azs, enu.θ)
         push!(els_deg, enu.ϕ * 180 / π)
         push!(prns, prn)
-        push!(point_colors, get(CONSTELLATION_COLORS, system, :white))
+        push!(point_colors, get(CONSTELLATION_COLORS, constellation, :white))
     end
     # Reserve one row for the legend below the plot.
     plotarea = Rect(inner.x, inner.y, inner.width, max(1, inner.height - 1))

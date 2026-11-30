@@ -61,8 +61,8 @@ _gps_lnav_data(; kwargs...) = GNSSDecoder.GPSL1CAData(;
 # A decoder state holding `data` as validated navigation data. A freshly constructed decoder
 # reports no bit count until it has synchronised; zero puts the transmit time exactly on the
 # decoded time of week, which is what makes the expected pseudoranges below exact.
-_decoder_with(system, prn, data) = GNSSDecoder.GNSSDecoderState(
-    GNSSDecoderState(system, prn);
+_decoder_with(signal, prn, data) = GNSSDecoder.GNSSDecoderState(
+    GNSSDecoderState(signal, prn);
     data,
     raw_data = data,
     num_bits_after_valid_syncro_sequence = 0,
@@ -72,10 +72,10 @@ _decoder_with(system, prn, data) = GNSSDecoder.GNSSDecoderState(
     # One constellation, one signal: four observables in header order.
     obs_codes, layouts = GNSSReceiver.rinex_layout(((GPSL1CA(),),), (0.0Hz,), 2.048e6Hz)
     @test obs_codes == ['G' => ["C1C", "L1C", "D1C", "S1C"]]
-    @test layouts[:GPSL1CA].system == 'G'
+    @test layouts[:GPSL1CA].satellite_system == 'G'
     @test layouts[:GPSL1CA].codes == (C = "C1C", L = "L1C", D = "D1C", S = "S1C")
-    @test layouts[:GPSL1CA].interm_freq == 0.0
-    @test layouts[:GPSL1CA].carrier_frequency == 1.57542e9
+    @test layouts[:GPSL1CA].intermediate_frequency == 0.0
+    @test layouts[:GPSL1CA].center_frequency == 1.57542e9
     # The wavelength the phase and range-rate conversions use.
     @test GNSSReceiver.wavelength(layouts[:GPSL1CA]) ≈ 0.1902936728 atol = 1e-9
 
@@ -89,7 +89,7 @@ _decoder_with(system, prn, data) = GNSSDecoder.GNSSDecoderState(
     )
     @test obs_codes ==
           ['G' => ["C1C", "L1C", "D1C", "S1C"], 'E' => ["C1C", "L1C", "D1C", "S1C"]]
-    @test layouts[:GalileoE1C].system == 'E'
+    @test layouts[:GalileoE1C].satellite_system == 'E'
     @test layouts[:GalileoE1C].codes.L == "L1C"
     @test !haskey(layouts, :GalileoE1B)
 
@@ -104,7 +104,7 @@ _decoder_with(system, prn, data) = GNSSDecoder.GNSSDecoderState(
     @test obs_codes == ['G' => ["C1C", "L1C", "D1C", "S1C", "C5Q", "L5Q", "D5Q", "S5Q"]]
     @test layouts[:GPSL1CA].codes.L == "L1C"
     @test layouts[:GPSL5Q].codes.L == "L5Q"
-    @test layouts[:GPSL5Q].interm_freq == 1.0e6
+    @test layouts[:GPSL5Q].intermediate_frequency == 1.0e6
     # Nothing here tracks column positions any more: `SatObs` derives each observable's
     # place from the header, so a second band's types only have to reach the header.
     @test length(last(only(obs_codes))) == 8
@@ -266,16 +266,27 @@ end
 @testset "The carrier beat phase and its polarity" begin
     # The arc starts from the measured beat phase: the replica's fractional phase with the IF
     # ramp of the chunk's end taken out, so every satellite's is against the same oscillator.
-    interm_freq = 1.0e5 + 0.1
-    accumulator = GNSSReceiver.CarrierPhaseAccumulator(0.3, 0.0, 2.5, 1; interm_freq)
+    intermediate_frequency = 1.0e5 + 0.1
+    accumulator = GNSSReceiver.CarrierPhaseAccumulator(
+        0.3,
+        0.0,
+        2.5,
+        1;
+        intermediate_frequency,
+    )
     @test accumulator.beat_phase ≈ 0.05 atol = 1e-6
     @test accumulator.polarity == 0
     @test GNSSReceiver.carrier_beat_phase(accumulator) == accumulator.beat_phase
 
     # And carries it on: the beat phase now is the replica's, IF ramp out, with every cycle.
-    phase(t) = (2000.0 + interm_freq) * t - 150.0 * t^2
-    accumulator =
-        GNSSReceiver.CarrierPhaseAccumulator(_wrap(phase(0.0)), 2000.0, 0.0, 1; interm_freq)
+    phase(t) = (2000.0 + intermediate_frequency) * t - 150.0 * t^2
+    accumulator = GNSSReceiver.CarrierPhaseAccumulator(
+        _wrap(phase(0.0)),
+        2000.0,
+        0.0,
+        1;
+        intermediate_frequency,
+    )
     for chunk = 2:251
         t = (chunk - 1) * 0.004
         GNSSReceiver.advance!(
@@ -284,11 +295,11 @@ end
             2000.0 - 300.0 * t,
             t,
             chunk,
-            interm_freq,
+            intermediate_frequency,
         )
     end
-    @test GNSSReceiver.carrier_beat_phase(accumulator) ≈ phase(1.0) - interm_freq atol =
-        1e-6
+    @test GNSSReceiver.carrier_beat_phase(accumulator) ≈
+          phase(1.0) - intermediate_frequency atol = 1e-6
 
     # Half a cycle on where the Costas loop locked off the carrier.
     locked_off = GNSSReceiver.CarrierPhaseAccumulator(0.3, 0.0, 0.0, 1; polarity = -1)
@@ -323,9 +334,9 @@ end
         1;
         polarity = 1,
         correction = 17.25,
-        in_vector_loop = true,
+        vector_controlled = true,
     )
-    @test vector.in_vector_loop
+    @test vector.vector_controlled
     @test GNSSReceiver.carrier_beat_phase(vector) ≈ 0.3 + 17.25
     # Joining the vector loop keeps the arc; leaving it ends it, as the correction drops to
     # zero and the scalar loop pulls the replica in afresh.
@@ -337,19 +348,19 @@ end
 end
 
 @testset "A pilot's polarity comes from its secondary code" begin
-    # The sync of a pilot's secondary code reads the carrier's polarity off the prompts, so it
-    # is known without the data component's decoder having synchronised.
-    system = CombinedSignal(GalileoE1C(), GalileoE1B())
+    # The sync of a pilot's secondary code reads the carrier's polarity off the prompts, so
+    # it is known without the data component's decoder having synchronised.
+    signal = CombinedSignal(GalileoE1C(), GalileoE1B())
     key = get_signal_id(GalileoE1C())
     track_state =
         GNSSReceiver.ReceiverState(
             ComplexF64,
-            system;
+            signal;
             num_samples_for_acquisition = 20000,
             num_ants = NumAnts(1),
         ).track_state
     sat = GNSSReceiver.create_tracked_sat(
-        GNSSReceiver.tracking_signals(system),
+        GNSSReceiver.tracking_signals(signal),
         11,
         0.0,
         0.0Hz,
@@ -367,7 +378,7 @@ end
             )
         ],
     )
-    _, layouts = GNSSReceiver.rinex_layout(((system,),), (0.0Hz,), 2.048e6Hz)
+    _, layouts = GNSSReceiver.rinex_layout(((signal,),), (0.0Hz,), 2.048e6Hz)
     decoder = GNSSDecoder.GNSSDecoderState(GalileoE1B(), 11)
     @test isnothing(decoder.num_bits_after_valid_syncro_sequence)
     polarity(state) = GNSSReceiver.carrier_polarity(state, key, 11, layouts[key], decoder)
@@ -453,17 +464,17 @@ function _rinex_receiver_state(;
     phase_locked = true,
     data = _gps_lnav_data(),
 )
-    system = GPSL1CA()
-    key = get_signal_id(system)
-    band_key = get_band_id(GNSSReceiver.system_band(system))
+    signal = GPSL1CA()
+    key = get_signal_id(signal)
+    band_key = get_band_id(GNSSReceiver.signal_band(signal))
     receiver_state = GNSSReceiver.ReceiverState(
         ComplexF64,
-        system;
+        signal;
         num_samples_for_acquisition = 20000,
         num_ants = NumAnts(1),
     )
     sat = GNSSReceiver.create_tracked_sat(
-        GNSSReceiver.tracking_signals(system),
+        GNSSReceiver.tracking_signals(signal),
         prn,
         0.0,
         doppler,
@@ -477,7 +488,7 @@ function _rinex_receiver_state(;
     track_state = merge_sats(receiver_state.track_state, key, [sat])
     sat_state = GNSSReceiver.ReceiverSatState(
         prn,
-        _decoder_with(system, prn, data),
+        _decoder_with(signal, prn, data),
         GNSSReceiver.CodeLockDetector(),
         GNSSReceiver.CarrierLockDetector(),
         3.0u"s",
@@ -801,7 +812,7 @@ end
         1;
         polarity = 1,
         correction = 2.0,
-        in_vector_loop = true,
+        vector_controlled = true,
     )
     @test GNSSReceiver.phase_measurable(vector, true, true, true, 1.004)
     @test !GNSSReceiver.phase_measurable(vector, true, true, false, 1.004)
@@ -1402,7 +1413,7 @@ end
 
 @testset "receive writes valid RINEX when disabled and when enabled" begin
     sampling_freq = 5e6Hz
-    system = GPSL1CA()
+    signal = GPSL1CA()
     num_samples = 20000
 
     function noise_channel()
@@ -1421,7 +1432,7 @@ end
     directory = mktempdir()
     cd(directory) do
         data_channel =
-            receive(noise_channel(), system, sampling_freq; num_ants = NumAnts(1))
+            receive(noise_channel(), signal, sampling_freq; num_ants = NumAnts(1))
         collect_data(data_channel)
         @test isempty(readdir())
     end
@@ -1432,7 +1443,7 @@ end
     nav_file = joinpath(directory, "noise.nav")
     data_channel = receive(
         noise_channel(),
-        system,
+        signal,
         sampling_freq;
         num_ants = NumAnts(1),
         write_rinex = RinexConfig(; obs_file, nav_file),

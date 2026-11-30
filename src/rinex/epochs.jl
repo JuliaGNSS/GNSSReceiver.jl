@@ -149,7 +149,7 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
         # epochs, pseudoranges and phases are.
         doppler =
             ustrip(Hz, get_carrier_doppler(sat_state)) +
-            receiver_state.pvt.relative_clock_drift * layout.carrier_frequency
+            receiver_state.pvt.relative_clock_drift * layout.center_frequency
         # In dB-Hz, the unit of the S observable. An estimate that has not converged is not
         # finite, which RINEXParser writes blank.
         cn0 = ustrip(estimate_cn0(sat_state, RANGING_SIGNAL_INDEX))
@@ -163,7 +163,11 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
         # Carried onto the steered epoch at its own rate, `-λ·f_d`.
         pseudorange = range - wavelength(layout) * doppler * propagation
 
-        observations = get!(() -> Pair{String,ObsValue}[], satellites, (layout.system, prn))
+        observations = get!(
+            () -> Pair{String,ObsValue}[],
+            satellites,
+            (layout.satellite_system, prn),
+        )
         codes = layout.codes
         push!(observations, codes.C => ObsValue(pseudorange; ssi))
         # A satellite whose carrier loop measures no phase now has no arc; its phase field
@@ -186,8 +190,12 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
     )
     # Deterministic satellite order within the epoch, as RINEX files conventionally carry.
     sats = [
-        SatObs(logger.header, system, prn, satellites[(system, prn)]) for
-        (system, prn) in sort!(collect(keys(satellites)))
+        SatObs(
+            logger.header,
+            satellite_system,
+            prn,
+            satellites[(satellite_system, prn)],
+        ) for (satellite_system, prn) in sort!(collect(keys(satellites)))
     ]
     ObsEpoch(time, sats; fractional_second)
 end
@@ -197,7 +205,7 @@ end
 # steered epoch at its own rate, `-f_d`.
 function carrier_phase!(accumulator, logger, layout, range, doppler, propagation)
     beat_phase =
-        carrier_beat_phase(accumulator) + layout.carrier_frequency * logger.clock.phase
+        carrier_beat_phase(accumulator) + layout.center_frequency * logger.clock.phase
     isnan(accumulator.anchor) &&
         (accumulator.anchor = round(range / wavelength(layout) + beat_phase))
     carrier_phase =
