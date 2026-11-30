@@ -18,22 +18,19 @@ The polarity of the incoming carrier against the replica: `1` where the replica 
 `-1` where the Costas loop locked half a cycle off it, `0` where it is not known.
 
 A pilot with a secondary code gives it directly: the sign its sync read off the prompts for
-the known overlay. Otherwise it is the decoder's bit polarity times the sign the bit buffer's
-sync locked at, as the bits the decoder is fed already carry that sign; both have to be
-known. In the vector loop the prompts are decoded on the replica plus the residual PLL's
-correction, so the same rule holds for the beat phase that includes it. The convention is
-GNSSDecoder's, a positive symbol for a 0 bit.
+the known overlay (`get_bit_polarity`). Otherwise it is the decoder's bit polarity times the
+sign the bit synchronizer locked at, as the bits the decoder is fed already carry that sign;
+both have to be known. In the vector loop the prompts are decoded on the replica plus the
+residual PLL's correction, so the same rule holds for the beat phase that includes it. The
+convention is GNSSDecoder's, a positive soft bit for a 0 bit.
 """
 function carrier_polarity(track_state, group_key, prn, layout::RinexSignalLayout, decoder)
     if is_dataless_with_secondary_code(layout.signal)
-        pilot = get_bit_buffer(track_state, group_key, prn, RANGING_SIGNAL_INDEX)
-        return pilot.found ? Int8(pilot.polarity) : Int8(0)
+        return get_bit_polarity(track_state, group_key, prn, RANGING_SIGNAL_INDEX)
     end
-    isnothing(decoder.num_bits_after_valid_syncro_sequence) && return Int8(0)
-    isnothing(get_time_of_week(decoder)) && return Int8(0)
-    bit_buffer = get_bit_buffer(track_state, group_key, prn, layout.data_index)
-    bit_buffer.found || return Int8(0)
-    Int8(bit_buffer.polarity * (decoder.is_shifted_by_180_degrees ? -1 : 1))
+    isnothing(get_decoded_time_of_week(decoder)) && return Int8(0)
+    bit_polarity = get_bit_polarity(track_state, group_key, prn, layout.data_index)
+    Int8(bit_polarity * (decoder.is_polarity_inverted ? -1 : 1))
 end
 
 # The `carrier_polarity` an arc started at `arc_start` can take, given that the decoder
@@ -52,7 +49,7 @@ arc_polarity(polarity, layout, synced_at, arc_start) =
 # A decoder first seen synchronised counts as synchronising now; one not synchronised has
 # none.
 function note_decoder_sync!(logger, key, decoder, runtime)
-    bits = decoder.num_bits_after_valid_syncro_sequence
+    bits = decoder.num_bits_since_time_reference
     if isnothing(bits)
         delete!(logger.decoder_syncs, key)
         return -Inf
@@ -105,11 +102,11 @@ end
 take_polarity!(accumulator, polarity) =
     iszero(polarity) || (accumulator.polarity = polarity)
 
-# The C/N₀ [dB-Hz] below which the vector loop takes a satellite's signal for absent and holds
-# its residual PLL on the filter's prediction; no satellite is in a vector loop otherwise.
-vector_lock_cn0_threshold(estimator::VectorPLLAndDLL) =
-    estimator.navigation.lock_cn0_threshold_dbhz
-vector_lock_cn0_threshold(::AbstractDopplerEstimator) = -Inf
+# The C/N₀ below which the vector loop takes a satellite's signal for absent and holds its
+# residual PLL on the filter's prediction; no satellite is in a vector loop otherwise.
+vector_min_tracking_cn0(tracking_loop::VectorTrackingLoop) =
+    get_min_tracking_cn0(tracking_loop)
+vector_min_tracking_cn0(::AbstractTrackingLoop) = -Inf * dBHz
 
 # Keep one accumulator per tracked, in-lock satellite up to date, and forget the arcs that
 # ended so their next appearance starts a fresh, loss-of-lock-flagged one.
@@ -118,19 +115,19 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
     for (group_key, sat_states) in pairs(receiver_state.receiver_sat_states)
         layout = get(logger.layouts, group_key, nothing)
         isnothing(layout) && continue
-        for sat_state in get_sat_states(track_state, group_key)
+        for sat_state in get_tracked_sats(track_state, group_key)
             prn = get_prn(sat_state)
             (haskey(sat_states, prn) && is_in_lock(sat_states[prn])) || continue
             key = (group_key, prn)
             decoder = sat_states[prn].decoder
             # Read on every chunk, so a preamble is seen whether or not an arc is running.
             synced_at = note_decoder_sync!(logger, key, decoder, runtime)
-            estimator_state = get_doppler_estimator_state(sat_state)
-            vector_controlled = carrier_loop_stage(estimator_state) == VECTOR_LOOP
-            phase_locked = TrackingLoops.phase_locked(estimator_state)
+            loop_state = get_loop_state(sat_state)
+            vector_controlled = get_carrier_loop_stage(loop_state) == VECTOR_LOOP
+            phase_locked = is_phase_locked(loop_state)
             signal_present =
-                ustrip(estimate_cn0(sat_state, RANGING_SIGNAL_INDEX)) >=
-                vector_lock_cn0_threshold(track_state.doppler_estimator)
+                estimate_cn0(sat_state, RANGING_SIGNAL_INDEX) >=
+                vector_min_tracking_cn0(get_tracking_loop(track_state))
             previous = get(logger.accumulators, key, nothing)
             # Left unadvanced, an arc ends below.
             measurable = phase_measurable(
@@ -142,19 +139,13 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
             )
             measurable || continue
 
-            # `get_carrier_phase` reports the replica phase in radians, wrapped into one
-            # cycle; the accumulator works in cycles, as RINEX does. In the vector loop the
-            # replica's phase is the NCO's, which the navigation filter sets; the correction
-            # brings it onto the carrier.
-            fractional = get_carrier_phase(sat_state) / 2π
+            # `get_carrier_phase` reports the replica phase in cycles, wrapped into one
+            # cycle, as the accumulator and RINEX count it. In the vector loop the
+            # replica's phase is the NCO's, which the navigation filter sets; the
+            # correction, in cycles too, brings it onto the carrier.
+            fractional = get_carrier_phase(sat_state)
             doppler = ustrip(Hz, get_carrier_doppler(sat_state))
-            correction =
-                get_carrier_phase_correction(
-                    track_state,
-                    group_key,
-                    prn,
-                    layout.sampling_frequency,
-                ) / 2π
+            correction = calc_carrier_phase_correction(track_state, group_key, prn)
             polarity = carrier_polarity(track_state, group_key, prn, layout, decoder)
 
             arc_start = isnothing(previous) ? runtime : previous.start_runtime

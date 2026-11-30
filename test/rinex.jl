@@ -10,11 +10,11 @@ const _GPS_WEEK = 2124
 const _GPS_TOW = 4 * 86400
 const _GPS_TOC = DateTime(2020, 9, 24)
 
-# A GPS LNAV data set carrying every field `is_decoding_completed_for_positioning` requires,
+# A GPS LNAV data set carrying every field `has_positioning_data` requires,
 # so the logger writes its ephemeris. The orbital elements are a real broadcast set (GPS
 # PRN 5) in the units the decoder stores. The subframe 4 page 18 ionosphere / UTC parameters
 # are passed in only where a test needs them.
-_gps_lnav_data(; kwargs...) = GNSSDecoder.GPSL1CAData(;
+_gps_lnav_data(; kwargs...) = GNSSDecoder.GPSLNAVData(;
     last_subframe_id = 3,
     integrity_status_flag = false,
     TOW = 82596,
@@ -29,12 +29,12 @@ _gps_lnav_data(; kwargs...) = GNSSDecoder.GPSL1CAData(;
     IODC = 63,
     L2_P_data_flag = false,
     T_GD = -1.071020960808e-8,
-    t_0c = _GPS_TOW,
+    t_oc = _GPS_TOW,
     a_f0 = -2.989266067743e-5,
     a_f1 = 1.364242052659e-12,
     a_f2 = 0.0,
     # Subframe 2 — ephemeris, part 1
-    IODE_Sub_2 = 63,
+    IODE_subframe2 = 63,
     C_rs = -4.49375e1,
     Δn = 5.19633e-9,           # rad/s
     M_0 = 2.79930,             # rad
@@ -42,7 +42,7 @@ _gps_lnav_data(; kwargs...) = GNSSDecoder.GPSL1CAData(;
     e = 5.172203877009e-3,
     C_us = 7.340684533119e-6,
     sqrt_A = 5.1535496521e3,
-    t_0e = _GPS_TOW,
+    t_oe = _GPS_TOW,
     fit_interval = false,
     AODO = 0,
     # Subframe 3 — ephemeris, part 2
@@ -53,8 +53,8 @@ _gps_lnav_data(; kwargs...) = GNSSDecoder.GPSL1CAData(;
     C_rc = 2.330625e2,
     ω = 0.577340,              # rad
     Ω_dot = -8.29275e-9,       # rad/s
-    IODE_Sub_3 = 63,
-    i_dot = -2.23225e-10,      # rad/s
+    IODE_subframe3 = 63,
+    IDOT = -2.23225e-10,       # rad/s
     kwargs...,
 )
 
@@ -65,12 +65,12 @@ _decoder_with(signal, prn, data) = GNSSDecoder.GNSSDecoderState(
     GNSSDecoderState(signal, prn);
     data,
     raw_data = data,
-    num_bits_after_valid_syncro_sequence = 0,
+    num_bits_since_time_reference = 0,
 )
 
 @testset "RINEX observation-header layout" begin
     # One constellation, one signal: four observables in header order.
-    obs_codes, layouts = GNSSReceiver.rinex_layout(((GPSL1CA(),),), (0.0Hz,), 2.048e6Hz)
+    obs_codes, layouts = GNSSReceiver.rinex_layout(((GPSL1CA(),),), (0.0Hz,))
     @test obs_codes == ['G' => ["C1C", "L1C", "D1C", "S1C"]]
     @test layouts[:GPSL1CA].satellite_system == 'G'
     @test layouts[:GPSL1CA].codes == (C = "C1C", L = "L1C", D = "D1C", S = "S1C")
@@ -85,7 +85,6 @@ _decoder_with(signal, prn, data) = GNSSDecoder.GNSSDecoderState(
     obs_codes, layouts = GNSSReceiver.rinex_layout(
         ((GPSL1CA(), CombinedSignal(GalileoE1C(), GalileoE1B())),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     @test obs_codes ==
           ['G' => ["C1C", "L1C", "D1C", "S1C"], 'E' => ["C1C", "L1C", "D1C", "S1C"]]
@@ -99,7 +98,6 @@ _decoder_with(signal, prn, data) = GNSSDecoder.GNSSDecoderState(
     obs_codes, layouts = GNSSReceiver.rinex_layout(
         ((GPSL1CA(),), (CombinedSignal(GPSL5Q(), GPSL5I()),)),
         (0.0Hz, 1.0e6Hz),
-        2.048e6Hz,
     )
     @test obs_codes == ['G' => ["C1C", "L1C", "D1C", "S1C", "C5Q", "L5Q", "D5Q", "S5Q"]]
     @test layouts[:GPSL1CA].codes.L == "L1C"
@@ -154,11 +152,10 @@ end
             ),
         ),
         (0.0Hz, 0.0Hz),
-        2.048e6Hz,
     )
     @test isnothing(layouts[:GPSL1CA].phase_shift)
     @test [
-        (shift.system, shift.code, shift.correction) for
+        (shift.satellite_system, shift.code, shift.correction) for
         shift in GNSSReceiver.rinex_phase_shifts(layouts)
     ] == [('E', "L1C", 0.5), ('E', "L5Q", -0.25), ('G', "L5Q", -0.25)]
     directory = mktempdir()
@@ -166,8 +163,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(), CombinedSignal(GalileoE1C(), GalileoE1B())),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     close(logger)
@@ -180,7 +176,7 @@ end
     # E5a-QP postdates RINEX 3.05, so asking for it says that, and what to do about it here,
     # rather than looking like an omission.
     error = try
-        GNSSReceiver.rinex_layout(((GalileoE5aQP(),),), (0.0Hz,), 2.048e6Hz)
+        GNSSReceiver.rinex_layout(((GalileoE5aQP(),),), (0.0Hz,))
     catch exception
         exception
     end
@@ -191,13 +187,12 @@ end
 end
 
 @testset "Two signals written under the same codes are refused" begin
-    # The BOC(1,1) approximation of E1-B is written as E1-B itself, so a satellite tracked on
+    # E1-B's BOC(1,1) and CBOC replicas are both written as E1-B, so a satellite tracked on
     # both would give each code twice in one record.
     error = try
         GNSSReceiver.rinex_layout(
-            ((GalileoE1B(), GalileoE1B_BOC11()),),
+            ((GalileoE1B(), GalileoE1B(CBOC)),),
             (0.0Hz,),
-            2.048e6Hz,
         )
     catch exception
         exception
@@ -359,28 +354,19 @@ end
             num_samples_for_acquisition = 20000,
             num_ants = NumAnts(1),
         ).track_state
-    sat = GNSSReceiver.create_tracked_sat(
-        GNSSReceiver.tracking_signals(signal),
-        11,
-        0.0,
-        0.0Hz,
-        NumAnts(1),
-        track_state.doppler_estimator,
-    )
-    synced(found, polarity) = merge_sats(
+    sat = get_tracked_sat(add_satellite(track_state; prn = 11, group_key = key), key, 11)
+    synced(found, polarity) = add_satellite(
         track_state,
         key,
-        [
-            @set sat.signals[1].loop_state.bit_buffer = setproperties(
-                sat.signals[1].loop_state.bit_buffer;
-                found,
-                polarity = Int8(polarity),
-            )
-        ],
+        @set sat.signals[1].post_correlation_state.bit_synchronizer = setproperties(
+            sat.signals[1].post_correlation_state.bit_synchronizer;
+            bit_or_secondary_code_synced = found,
+            bit_polarity = Int8(polarity),
+        )
     )
-    _, layouts = GNSSReceiver.rinex_layout(((signal,),), (0.0Hz,), 2.048e6Hz)
+    _, layouts = GNSSReceiver.rinex_layout(((signal,),), (0.0Hz,))
     decoder = GNSSDecoder.GNSSDecoderState(GalileoE1B(), 11)
-    @test isnothing(decoder.num_bits_after_valid_syncro_sequence)
+    @test isnothing(decoder.num_bits_since_time_reference)
     polarity(state) = GNSSReceiver.carrier_polarity(state, key, 11, layouts[key], decoder)
     @test polarity(synced(true, 1)) == 1
     @test polarity(synced(true, -1)) == -1
@@ -388,52 +374,22 @@ end
 end
 
 @testset "The receive time of a solution epoch" begin
-    # The time of week comes off in whole seconds first, so a solution epoch keeps its
-    # precision: at present-day weeks the absolute count in one Float64 would round it to a
-    # fifth of a microsecond.
-    origin = GNSSReceiver.gps_time_origin()
-    time = TAITime(origin.second + _GPS_WEEK * 604800 + 82596, 0.123456789123)
-    @test GNSSReceiver.receive_time_of_week(time, GNSSSignals.GPST()) ≈ 82596.123456789123 atol =
-        1e-12
-    # On BDT's count, 14 s behind GPS Time.
-    @test GNSSReceiver.receive_time_of_week(time, GNSSSignals.BDT()) ≈ 82582.123456789123 atol =
-        1e-12
     # The scalar PVT's solution is dated at the end of the chunk it solved on.
-    @test GNSSReceiver.solution_runtime(ConventionalPLLAndDLL(), 34.504) == 34.504
+    @test GNSSReceiver.solution_runtime(ScalarTrackingLoop(), 34.504) == 34.504
 end
 
 @testset "BeiDou observations are differenced on one time scale" begin
     # BDT runs 14 s behind GPS Time, and PositionVelocityTime leaves every transmit time
     # on its own constellation's scale. Differencing them as they come would put 14 s —
-    # 4.2 million metres — into a BeiDou pseudorange.
-    @test GNSSReceiver.time_scale_offset(GNSSSignals.GPST(), GNSSSignals.BDT()) == 14.0
-    @test GNSSReceiver.time_scale_offset(GNSSSignals.BDT(), GNSSSignals.GPST()) == -14.0
+    # 4.2 million metres — into a BeiDou pseudorange, so `uncorrected_transmit_time` adds
+    # the offset from the signal's count to the file's: this direction.
+    @test get_time_system_offset(GNSSSignals.BDT(), GNSSSignals.GPST()) == 14
     # GPS and Galileo both count TAI - 19 s, which is why a receiver of those two alone
     # never had to correct anything.
-    @test GNSSReceiver.time_scale_offset(GNSSSignals.GPST(), GNSSSignals.GST()) == 0.0
+    @test get_time_system_offset(GNSSSignals.GST(), GNSSSignals.GPST()) == 0
 end
 
 @testset "RINEX epoch and time helpers" begin
-    # Times of week are differenced across the week boundary: a satellite that transmitted
-    # just before the roll-over still yields a sane travel time.
-    @test GNSSReceiver.week_difference(0.5, 604799.93) ≈ 0.57
-    @test GNSSReceiver.week_difference(604799.93, 0.5) ≈ -0.57
-    @test GNSSReceiver.week_difference(82621.7, 82621.63) ≈ 0.07
-
-    # The week count of each time system starts this many GPS weeks in.
-    @test GNSSReceiver.week_offset(GNSSSignals.GPST()) == 0
-    @test GNSSReceiver.week_offset(GNSSSignals.GST()) == 1024
-    @test GNSSReceiver.week_offset(GNSSSignals.BDT()) == 1356
-
-    # The PVT solution reports its epoch on the atomic scale; the round trip back to GPS
-    # system-time seconds is what recovers the week the epoch falls in.
-    total = _GPS_WEEK * 604800 + _GPS_TOW + 0.25
-    origin = GNSSReceiver.gps_time_origin()
-    epoch = TAITime(floor(Int, total) + origin.second, total - floor(total))
-    @test GNSSReceiver.gps_seconds(epoch) ≈ total
-    @test round(Int, (GNSSReceiver.gps_seconds(epoch) - (_GPS_TOW + 0.25)) / 604800) ==
-          _GPS_WEEK
-
     # Signal-strength indicator: the spec's 1-9 scale in 6 dB-Hz steps, and blank for a CN0
     # estimate that has not converged, whichever non-finite value it holds.
     @test signal_strength_indicator(45.0) == 7
@@ -460,7 +416,7 @@ function _rinex_receiver_state(;
     travel_time = 0.07,
     receive_offset = 0.0,
     doppler = 0.0Hz,
-    clock_drift = 0.0,
+    relative_clock_drift = 0.0,
     phase_locked = true,
     data = _gps_lnav_data(),
 )
@@ -473,19 +429,18 @@ function _rinex_receiver_state(;
         num_samples_for_acquisition = 20000,
         num_ants = NumAnts(1),
     )
-    sat = GNSSReceiver.create_tracked_sat(
-        GNSSReceiver.tracking_signals(signal),
+    track_state = add_satellite(
+        receiver_state.track_state;
         prn,
-        0.0,
-        doppler,
-        NumAnts(1),
-        receiver_state.track_state.doppler_estimator,
+        group_key = key,
+        code_phase = 0.0,
+        carrier_doppler = doppler,
     )
+    sat = get_tracked_sat(track_state, key, prn)
     # The carrier loop's phase-lock indicator, which a fresh loop has not filled yet: a
     # phase-locked loop reads near 1, a spinning phase near 0.
-    sat = @set sat.doppler_estimator_state.staging.lock_detector.indicator =
-        phase_locked ? 1.0 : 0.0
-    track_state = merge_sats(receiver_state.track_state, key, [sat])
+    sat = @set sat.loop_state.staging.lock_detector.indicator = phase_locked ? 1.0 : 0.0
+    track_state = add_satellite(track_state, key, sat)
     sat_state = GNSSReceiver.ReceiverSatState(
         prn,
         _decoder_with(signal, prn, data),
@@ -498,30 +453,29 @@ function _rinex_receiver_state(;
         # filter's. RINEX reads the measurements either way.
         false,
     )
-    # `calc_pvt` references its pseudoranges to the latest satellite transmit time, so with a
-    # single satellite that reference is its own transmission and the whole travel time is
-    # carried by the estimated clock bias — exactly the large, negative bias a real solution
-    # reports. Giving the satellite no clock error makes its corrected transmit time equal
-    # the raw one, so the expected pseudorange is simply `travel_time · c`.
+    # `calc_pvt` references its pseudoranges to its reference measurement's transmit time,
+    # so with a single satellite that reference is its own transmission and the whole travel
+    # time is carried by the estimated clock bias. Giving the satellite no clock error makes
+    # its corrected transmit time equal the raw one, so the expected pseudorange is simply
+    # `travel_time · c`.
     reference_time = _TRANSMIT_TOW + receive_offset
     receive_time = reference_time + travel_time
     # The receive instant in whole and fractional seconds, as a solver builds it: one
     # Float64 of the absolute count would round it to a fifth of a microsecond.
     pvt = PositionVelocityTime.PVTSolution(;
         position = Geodesy.ECEF(4.1e6, 6.0e5, 4.8e6),
-        time_correction = -travel_time * 299792458.0 * u"m",
         time = TAITime(
             _GPS_WEEK * 604800 +
             floor(Int, receive_time) +
-            GNSSReceiver.gps_time_origin().second,
+            get_week_start_epoch(GNSSSignals.GPST(), 0).second,
             receive_time - floor(receive_time),
         ),
-        sats = Dictionary(
+        observations = Dictionary(
             [(key, prn)],
             [
-                PositionVelocityTime.SatInfo(
+                PositionVelocityTime.ObservationResiduals(
                     Geodesy.ECEF(1.5e7, 1.2e7, 1.8e7),
-                    reference_time,
+                    reference_time * u"s",
                     0.1u"m",
                     # Post-fit range-rate residual, which RINEX output never reads: the
                     # Doppler it writes comes from the tracking loops, not the fit.
@@ -529,7 +483,7 @@ function _rinex_receiver_state(;
                 ),
             ],
         ),
-        relative_clock_drift = clock_drift,
+        clock_drift = relative_clock_drift * 299792458.0 * u"m/s",
         reference_system = GNSSSignals.GPST(),
     )
     ReceiverState(
@@ -538,7 +492,7 @@ function _rinex_receiver_state(;
         NamedTuple{(band_key,)}((GNSSReceiver.SampleBuffer(ComplexF64, 20000),)),
         NamedTuple{(band_key,)}((-Inf * 1.0u"s",)),
         pvt,
-        # Scalar tracking: no navigation cycle copied from a vector loop. RINEX is written
+        # Scalar tracking: no navigation update read from a vector loop. RINEX is written
         # from the tracking loops and the PVT solution, which both modes produce alike.
         0,
         1.0u"s",
@@ -562,8 +516,7 @@ _obs_ssi(field) = field[16]
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file, obs_header = (; marker_name = "TEST-1")),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     GNSSReceiver.log_rinex!(logger, state)
@@ -631,8 +584,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = joinpath(mktempdir(), "mixed.obs"), nav_file = nothing),
         ((GPSL1CA(),), (BeiDouB1I(),)),
-        (0.0Hz, 0.0Hz),
-        2.048e6Hz;
+        (0.0Hz, 0.0Hz);
         approximate_year = 2020,
     )
     @test logger.time_system == GNSSSignals.GPST()
@@ -648,7 +600,6 @@ end
         RinexConfig(; obs_file = nothing, nav_file = nothing),
         ((BeiDouB1I(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     @test logger.time_system == GNSSSignals.BDT()
     close(logger)
@@ -666,8 +617,7 @@ end
                 nav_file = nothing,
             ),
             bands,
-            map(_ -> 0.0Hz, bands),
-            2.048e6Hz;
+            map(_ -> 0.0Hz, bands);
             approximate_year = 2020,
         )
         state = _rinex_receiver_state(; receive_offset)
@@ -687,8 +637,8 @@ end
         (
             ((BeiDouB1I(),),),
             5.0 - 82596.0,
-            2124 - 1356,
-            -9.0,
+            2124 - 1356 - 1,
+            604791.0,
             DateTime(2020, 9, 19, 23, 59, 51),
         ),
     )
@@ -705,8 +655,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = nothing, nav_file = joinpath(mktempdir(), "l5.nav")),
         ((GPSL5I(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     state =
@@ -728,8 +677,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     GNSSReceiver.log_rinex!(logger, _rinex_receiver_state(; phase_locked = false))
@@ -749,8 +697,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     bad = _rinex_receiver_state(; travel_time = 1.0e3, doppler = 1000.0Hz)
@@ -783,8 +730,7 @@ end
             interval = 0.1u"s",
         ),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     state = _rinex_receiver_state()
@@ -831,8 +777,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = joinpath(mktempdir(), "unlocked.obs"), nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     GNSSReceiver.log_rinex!(logger, _rinex_receiver_state(; phase_locked = false))
@@ -858,8 +803,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     data = _gps_lnav_data(; Δt_LS = 18, Δt_LSF = 18, WN_LSF = 137, DN = 7)
@@ -881,8 +825,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     layout = logger.layouts[:GPSL1CA]
@@ -904,8 +847,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     GNSSReceiver.log_rinex!(logger, _rinex_receiver_state(; doppler = 1000.0Hz))
@@ -940,13 +882,12 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     GNSSReceiver.log_rinex!(
         logger,
-        _rinex_receiver_state(; doppler = -3991.437Hz, clock_drift = drift),
+        _rinex_receiver_state(; doppler = -3991.437Hz, relative_clock_drift = drift),
     )
     close(logger)
 
@@ -961,7 +902,6 @@ end
     _, layouts = GNSSReceiver.rinex_layout(
         ((GPSL1CA(), CombinedSignal(GalileoE1C(), GalileoE1B())),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     # The decoder read its polarity off a preamble within the arc, or before it, where the
     # loop may have slipped half a cycle since.
@@ -975,15 +915,14 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = nothing, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     decoder = _decoder_with(GPSL1CA(), 13, _gps_lnav_data())
     synced(bits, runtime) = GNSSReceiver.note_decoder_sync!(
         logger,
         (:GPSL1CA, 13),
-        GNSSDecoder.GNSSDecoderState(decoder; num_bits_after_valid_syncro_sequence = bits),
+        GNSSDecoder.GNSSDecoderState(decoder; num_bits_since_time_reference = bits),
         runtime,
     )
     @test synced(nothing, 1.0) == -Inf
@@ -1005,13 +944,13 @@ end
     @test clock.phase == 0.0
     GNSSReceiver.update_clock_phase!(
         clock,
-        (; time = 1, relative_clock_drift = 2.0e-7),
+        (; time = 1, clock_drift = 2.0e-7 * 299792458.0u"m/s"),
         1.0,
     )
     @test clock.phase ≈ 2.0e-7 * 0.5
     GNSSReceiver.update_clock_phase!(
         clock,
-        (; time = 1, relative_clock_drift = 4.0e-7),
+        (; time = 1, clock_drift = 4.0e-7 * 299792458.0u"m/s"),
         2.0,
     )
     @test clock.phase ≈ 2.0e-7 * 0.5 + 3.0e-7 * 1.0
@@ -1023,20 +962,22 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     drift = 7.4e-7
     at(state, runtime) = @set state.runtime = runtime * u"s"
-    GNSSReceiver.log_rinex!(logger, at(_rinex_receiver_state(; clock_drift = drift), 1.0))
+    GNSSReceiver.log_rinex!(
+        logger,
+        at(_rinex_receiver_state(; relative_clock_drift = drift), 1.0),
+    )
     # Out of phase lock for half a second: the first arc ends.
     GNSSReceiver.log_rinex!(
         logger,
         at(
             _rinex_receiver_state(;
                 receive_offset = 0.5,
-                clock_drift = drift,
+                relative_clock_drift = drift,
                 phase_locked = false,
             ),
             1.5,
@@ -1045,7 +986,10 @@ end
     @test isempty(logger.accumulators)
     GNSSReceiver.log_rinex!(
         logger,
-        at(_rinex_receiver_state(; receive_offset = 1.0, clock_drift = drift), 2.0),
+        at(
+            _rinex_receiver_state(; receive_offset = 1.0, relative_clock_drift = drift),
+            2.0,
+        ),
     )
     close(logger)
     lines = readlines(obs_file)
@@ -1071,8 +1015,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing, interval = 1.0u"s"),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     # Chunks 250 ms apart across four seconds of receive time. At a one-second interval only
@@ -1105,8 +1048,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file, nav_file = nothing, interval = 1.0u"s"),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     candidate = 0.1 * (1 + 0.2)
@@ -1135,14 +1077,13 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = joinpath(mktempdir(), "chunk.obs"), nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     drift = 1.0e-6
     timings = []
     # The chunk before the first fix, which bounds the first fix's chunk.
-    state = _rinex_receiver_state(; receive_offset = 0.5, clock_drift = drift)
+    state = _rinex_receiver_state(; receive_offset = 0.5, relative_clock_drift = drift)
     unsolved = @set state.pvt.time = nothing
     @test isnothing(GNSSReceiver.obs_epoch_timing(logger, @set unsolved.runtime = 0.0u"s"))
     for chunk = 1:1000
@@ -1152,7 +1093,7 @@ end
         if chunk % 25 == 1
             state = _rinex_receiver_state(;
                 receive_offset = 0.5 + runtime * (1 - drift),
-                clock_drift = drift,
+                relative_clock_drift = drift,
             )
         end
         state = @set state.runtime = runtime * u"s"
@@ -1174,8 +1115,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = joinpath(mktempdir(), "stale.obs"), nav_file = nothing),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     state = _rinex_receiver_state(; receive_offset = 0.5)
@@ -1199,8 +1139,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; obs_file = nothing, nav_file),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     state = _rinex_receiver_state()
@@ -1232,8 +1171,7 @@ end
         logger = GNSSReceiver.RinexLogger(
             config,
             ((GPSL1CA(),),),
-            (0.0Hz,),
-            2.048e6Hz;
+            (0.0Hz,);
             approximate_year = 2020,
         )
         GNSSReceiver.log_rinex!(logger, state)
@@ -1257,7 +1195,7 @@ end
     @test name.start_time == DateTime(2020, 9, 20, 22, 56)
     @test name.interval == 1.0
     @test isnothing(name.period)
-    @test (name.system, name.file_type) == ('G', 'O')
+    @test (name.satellite_system, name.file_type) == ('G', 'O')
 
     # A marker name that is a site identification fills every site field of the name, and
     # the collection period and country the receiver cannot know are configuration.
@@ -1310,8 +1248,7 @@ end
     logger = GNSSReceiver.RinexLogger(
         RinexConfig(; directory, obs_header = (; marker_name = "TEST-1")),
         ((GPSL1CA(),),),
-        (0.0Hz,),
-        2.048e6Hz;
+        (0.0Hz,);
         approximate_year = 2020,
     )
     close(logger)
@@ -1356,7 +1293,6 @@ end
         RinexConfig(; interval = -1.0u"s"),
         ((GPSL1CA(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
 
     # A directory that is not there is not created behind the caller's back.
@@ -1365,7 +1301,6 @@ end
         RinexConfig(; directory = missing_directory),
         ((GPSL1CA(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     # Unless nothing is to be written there at all.
     logger = GNSSReceiver.RinexLogger(
@@ -1376,7 +1311,6 @@ end
         ),
         ((GPSL1CA(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     close(logger)
     @test !isdir(missing_directory)
@@ -1386,7 +1320,6 @@ end
         RinexConfig(; directory = missing_directory, obs_file, nav_file = nothing),
         ((GPSL1CA(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     close(logger)
     @test isfile(obs_file)
@@ -1398,7 +1331,6 @@ end
         RinexConfig(; directory = missing_directory, obs_file),
         ((GPSL1CA(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     @test !ispath(obs_file)
     directory = mktempdir()
@@ -1406,7 +1338,6 @@ end
         RinexConfig(; directory, nav_file = joinpath(missing_directory, "orphan.nav")),
         ((GPSL1CA(),),),
         (0.0Hz,),
-        2.048e6Hz,
     )
     @test isempty(readdir(directory))
 end

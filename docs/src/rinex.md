@@ -212,7 +212,7 @@ the ambiguities of two satellites differ by whole cycles.
 
 Under vector tracking the navigation filter sets each satellite's carrier NCO, so the
 replica drifts off the carrier; the residual PLL's estimate of that drift
-(`get_carrier_phase_correction`) is added back, whole cycles included. A satellite released
+(`calc_carrier_phase_correction`) is added back, whole cycles included. A satellite released
 from the vector loop starts a new arc, as its phase steps by the residual there.
 
 The Costas loop locks either on the carrier or half a cycle off it. Where the receiver ranges
@@ -222,7 +222,7 @@ decoder resolves it, from the polarity of the navigation bits combined with the 
 sync locked at, read off a preamble within the arc: after the loop has been out of phase lock
 it may have slipped half a cycle, which the decoder only notices at its next preamble. The
 phase is moved by half a cycle where the loop locked off the carrier. Under vector tracking
-the estimator decodes the prompts rotated by its residual PLL, onto the replica's phase plus
+the vector loop decodes the prompts rotated by its residual PLL, onto the replica's phase plus
 the correction, so the same rule resolves the phase written there. Until both are known the
 phase carries the **half-cycle bit** of the loss-of-lock indicator.
 

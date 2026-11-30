@@ -14,7 +14,6 @@ function acquire_band(
     last_time_acquisition_ran,
     interm_freq,
     runtime,
-    num_ants::NumAnts,
     acquisition_interval,
     acq_pfa,
     code_lock_cn0_threshold,
@@ -60,7 +59,6 @@ function acquire_band(
             interm_freq,
             acq_pfa,
             code_lock_cn0_threshold,
-            num_ants,
             num_samples,
             run_periodic_acquisition,
             subsample_interpolation,
@@ -153,7 +151,6 @@ function acquire_if_due(
     interm_freqs,
     acq_plans,
     runtime;
-    num_ants,
     acquisition_interval,
     acq_pfa,
     code_lock_cn0_threshold,
@@ -178,7 +175,6 @@ function acquire_if_due(
             acq_plans,
             (
                 runtime,
-                num_ants,
                 acquisition_interval,
                 acq_pfa,
                 code_lock_cn0_threshold,
@@ -224,7 +220,7 @@ function process(
     band_signals::Tuple,
     sampling_freq,
     interm_freqs::Tuple = map(_ -> 0.0Hz, band_signals);
-    downconvert_and_correlator = CPUThreadedDownconvertAndCorrelator(),
+    downconvert_and_correlator = CPUDownconvertAndCorrelator(; threaded = true),
     num_ants::NumAnts{N} = NumAnts(1),
     acquisition_interval = 10s,
     acq_pfa = DEFAULT_ACQ_PFA,
@@ -259,24 +255,26 @@ function process(
             interm_freqs,
             acq_plans,
             runtime;
-            num_ants,
             acquisition_interval,
             acq_pfa,
             code_lock_cn0_threshold = receiver_state.code_lock_cn0_threshold,
             subsample_interpolation,
         )
 
-    # Single multi-band tracking pass: one `BandMeasurement` per band, keyed by
+    # Single multi-band tracking pass: one `BandSamples` per band, keyed by
     # band, fed to one `track!` call over the shared multi-band `TrackState`.
     #
-    # `BandMeasurement` promotes its two frequency arguments to a common unit, so mixing
-    # units here (e.g. a `MHz` sampling frequency with an `Hz` intermediate frequency)
-    # collapses both to the SI base `s^-1`. Normalise both to `Hz` so the stored sampling
-    # frequency matches the `Hz`-typed loop filters and estimator states.
-    band_measurements = NamedTuple{band_keys}(
+    # `BandSamples` promotes its two frequencies to a common unit, so mixing units here
+    # (e.g. a `MHz` sampling frequency with an `Hz` intermediate frequency) collapses both
+    # to the SI base `s^-1`. Normalise both to `Hz` so the stored sampling frequency
+    # matches the `Hz`-typed loop filters and loop states.
+    band_samples = NamedTuple{band_keys}(
         map(
-            (m, interm_freq) ->
-                Tracking.BandMeasurement(m, uconvert(Hz, sampling_freq), uconvert(Hz, interm_freq)),
+            (m, interm_freq) -> BandSamples(
+                m,
+                uconvert(Hz, sampling_freq);
+                intermediate_frequency = uconvert(Hz, interm_freq),
+            ),
             meas,
             interm_freqs,
         ),
@@ -284,28 +282,28 @@ function process(
     # Advance every band's satellites by one tracking pass over the shared
     # `TrackState`, mutating it in place (`track!`): the receiver discards the
     # previous `ReceiverState` each chunk, so this is safe and allocation-free.
-    track_state = track!(band_measurements, track_state; downconvert_and_correlator)
+    track_state = track!(band_samples, track_state; downconvert_and_correlator)
 
-    # Under vector tracking the estimator runs its navigation cycles inside `track!`;
-    # a changed cycle count means a cycle ran in this chunk.
-    estimator = track_state.doppler_estimator
-    cycle = something(navigation_cycle(estimator), 0)
-    new_navigation_cycle = cycle != receiver_state.navigation_cycle
+    # Under vector tracking the vector loop runs its navigation updates inside `track!`;
+    # a changed update index means an update ran in this chunk.
+    tracking_loop = get_tracking_loop(track_state)
+    navigation_update_index = something(get_navigation_update_index(tracking_loop), 0)
+    new_navigation_update =
+        navigation_update_index != receiver_state.navigation_update_index
 
     receiver_sat_states = update_all_receiver_sat_states(
         receiver_sat_states,
         track_state,
         all_signals,
         signal_duration,
-        new_navigation_cycle,
+        receiver_state.navigation_update_index,
     )
 
     track_state = remove_lost_satellites(receiver_sat_states, track_state)
 
     pvt, last_time_pvt_ran = update_navigation(
-        estimator,
-        new_navigation_cycle,
-        all_signals,
+        tracking_loop,
+        new_navigation_update,
         track_state,
         receiver_sat_states,
         receiver_state.pvt,
@@ -325,15 +323,15 @@ function process(
         acquisition_buffers,
         last_time_acquisition_ran,
         pvt,
-        cycle,
+        navigation_update_index,
         runtime + signal_duration,
         last_time_pvt_ran,
         receiver_state.code_lock_cn0_threshold,
     )
 end
 
-# Advance the navigation solution, dispatched on the tracking loops' Doppler
-# estimator. Returns the new `(pvt, last_time_pvt_ran)`.
+# Advance the navigation solution, dispatched on the tracking loop. Returns the new
+# `(pvt, last_time_pvt_ran)`.
 
 # Index of the `pvt_update_interval` epoch that time `t` falls in. `runtime` is summed
 # chunk by chunk in floating point and can land a hair short of an epoch boundary,
@@ -345,17 +343,16 @@ pvt_epoch(t, pvt_update_interval, sampling_freq) = fld(
 
 # Scalar receiver: solve the PVT over the satellites the receiver decoded in the
 # first chunk of each `pvt_update_interval` epoch — the same grid the vector
-# estimator runs its cycles on — and carry the previous solution forward
+# loop runs its updates on — and carry the previous solution forward
 # otherwise. Gating on the elapsed time since the last solve instead would let the
 # float rounding above defer every few solves by a chunk. One `calc_pvt` covers every
 # band's PVT-ready satellites: the groups mix constellations and frequency bands, which
 # is exactly what it resolves (a clock column per GNSS time system and an
-# inter-frequency-bias column per extra band). With fewer than four PVT-ready
-# satellites it returns the previous solution.
+# inter-frequency-bias column per extra band). An epoch it cannot solve — too few
+# PVT-ready satellites, or a degenerate geometry — keeps the previous solution.
 function update_navigation(
-    ::AbstractDopplerEstimator,
-    new_navigation_cycle,
-    all_signals,
+    ::AbstractTrackingLoop,
+    new_navigation_update,
     track_state,
     receiver_sat_states,
     pvt,
@@ -376,9 +373,8 @@ function update_navigation(
             sampling_freq,
         ) &&
         return pvt, last_time_pvt_ran
-    pvt = calc_pvt(
-        pvt_signal_groups(
-            all_signals,
+    result = calc_pvt(
+        pvt_signal_observations(
             track_state,
             receiver_sat_states,
             time_in_lock_before_calculating_pvt,
@@ -388,19 +384,18 @@ function update_navigation(
         enable_tropospheric_correction,
         approximate_year,
     )
-    pvt, runtime
+    result.status == PositionVelocityTime.solved ? result.solution : pvt, runtime
 end
 
-# Vector-tracking receiver: the estimator decoded the satellites and ran its own
-# navigation cycle (the scalar PVT until its first fix seeds the navigation filter,
+# Vector-tracking receiver: the vector loop decoded the satellites and ran its own
+# navigation update (the scalar PVT until its first fix seeds the navigation filter,
 # a filter iteration after that) on its `pvt_update_interval` grid inside `track!`.
-# Take a copy of the solution whenever a new cycle ran — the estimator reuses the
-# solution's containers in its next cycle, and the receiver emits this one. The
-# navigation keywords were baked into the estimator at construction.
+# Take a copy of the solution whenever a new update ran — the vector loop reuses the
+# solution's containers in its next update, and the receiver emits this one. The
+# navigation keywords were baked into the vector loop at construction.
 function update_navigation(
-    estimator::VectorPLLAndDLL,
-    new_navigation_cycle,
-    all_signals,
+    tracking_loop::VectorTrackingLoop,
+    new_navigation_update,
     track_state,
     receiver_sat_states,
     pvt,
@@ -408,14 +403,14 @@ function update_navigation(
     last_time_pvt_ran;
     kwargs...,
 )
-    new_navigation_cycle || return pvt, last_time_pvt_ran
-    copy(navigation_solution(estimator)), runtime
+    new_navigation_update || return pvt, last_time_pvt_ran
+    copy(get_navigation_solution(tracking_loop)), runtime
 end
 
 function remove_lost_satellites(receiver_sat_states, track_state)
     for (group_key, group_sat_states) in pairs(receiver_sat_states)
         isempty(group_sat_states) && continue
-        tracked_prns = keys(get_sat_states(track_state, group_key))
+        tracked_prns = keys(get_tracked_sats(track_state, group_key))
         for receiver_sat_state in group_sat_states
             # A satellite in the vector loop is never removed here — the
             # navigation filter keeps steering it through outages and decides
@@ -423,7 +418,8 @@ function remove_lost_satellites(receiver_sat_states, track_state)
             if !is_in_lock(receiver_sat_state) &&
                !receiver_sat_state.vector_controlled &&
                receiver_sat_state.prn in tracked_prns
-                track_state = remove_satellite(track_state; prn = receiver_sat_state.prn, group = group_key)
+                track_state =
+                    remove_satellite(track_state; prn = receiver_sat_state.prn, group_key)
             end
         end
     end
@@ -459,30 +455,24 @@ function pvt_ready_decoders(group_sat_states, time_in_lock_before_calculating_pv
     map(state -> state.decoder, ready)
 end
 
-# One epoch's measurements of the PVT-ready satellites, one
-# `PositionVelocityTime.SignalGroup` per tracking group and keyed like it. Each group
-# ranges on its *ranging* signal (the pilot, for a combined spec) — PVT derives the code /
-# carrier terms and the group-delay ISC from it (its `correct_by_group_delay` dispatches
-# on e.g. `GPSL5Q`/`GPSL1C_P`) — and reads the TOW / bit count from the decoder of the
-# *data* component; the combined `TrackedSat` carries the shared, pilot-driven code phase.
-function pvt_signal_groups(
-    all_signals,
+# One epoch's observations of the PVT-ready satellites, one `Dictionary` per tracking
+# group and keyed like it. Each group ranges on its *ranging* signal (the pilot, for a
+# combined signal), the group's first — PVT derives the code / carrier terms from it, and
+# the group-delay ISC through GNSSDecoder's `get_group_delay`, which dispatches on e.g.
+# `GPSL5Q`/`GPSL1C_P` — and reads the decoded time from the decoder of the *data*
+# component; the combined `TrackedSat` carries the shared, pilot-driven code phase.
+function pvt_signal_observations(
     track_state,
     receiver_sat_states,
     time_in_lock_before_calculating_pvt,
 )
-    NamedTuple{map(signal_group_key, all_signals)}(
-        map(all_signals) do signal
-            group_key = signal_group_key(signal)
-            PositionVelocityTime.SignalGroup(
-                track_state.groups[group_key],
-                pvt_ready_decoders(
-                    receiver_sat_states[group_key],
-                    time_in_lock_before_calculating_pvt,
-                );
-                signal = ranging_signal(signal),
-            )
-        end,
+    get_signal_observations(
+        track_state,
+        map(
+            group_sat_states ->
+                pvt_ready_decoders(group_sat_states, time_in_lock_before_calculating_pvt),
+            receiver_sat_states,
+        ),
     )
 end
 
@@ -491,10 +481,10 @@ function update_all_receiver_sat_states(
     track_state,
     signals,
     signal_duration,
-    new_navigation_cycle = false,
+    last_navigation_update_index = 0,
 )
     group_keys = keys(receiver_sat_states)
-    estimator = track_state.doppler_estimator
+    tracking_loop = get_tracking_loop(track_state)
     # Map over `signals` (aligned with `group_keys`) so each group carries its own
     # ranging/data signal selectors: CN0 and carrier lock are read from the ranging
     # signal, the navigation bits decoded from the data signal.
@@ -508,19 +498,18 @@ function update_all_receiver_sat_states(
         group_states = receiver_sat_states[group_key]
         map!(group_states, group_states) do receiver_sat_state
             prn = receiver_sat_state.prn
-            report = satellite_report(estimator, ranging_signal(signal), prn)
+            report = get_satellite_report(tracking_loop, ranging_signal(signal), prn)
             vector_controlled = is_vector_loop_member(report)
             # A satellite in the vector loop keeps decoding and updating its
             # detectors even while out of (code) lock — the navigation filter
             # carries it through the outage and decides itself when to let it go.
             state = if is_in_lock(receiver_sat_state) || vector_controlled
-                sat_state = get_sat_state(track_state, group_key, prn)
-                doppler_estimator_state = get_doppler_estimator_state(sat_state)
+                sat_state = get_tracked_sat(track_state, group_key, prn)
+                loop_state = get_loop_state(sat_state)
                 ReceiverSatState(
                     prn,
                     updated_decoder(
-                        estimator,
-                        report,
+                        tracking_loop,
                         receiver_sat_state.decoder,
                         track_state,
                         signal,
@@ -533,7 +522,7 @@ function update_all_receiver_sat_states(
                         # time, so the detector's `CN0 · T` test recovers the record's raw
                         # post-integration SNR — independent of which estimator produced
                         # the CN0 and of how it normalised.
-                        get_last_fully_integrated_integration_time(
+                        get_last_coherent_integration_time(
                             sat_state,
                             RANGING_SIGNAL_INDEX,
                         ),
@@ -542,7 +531,7 @@ function update_all_receiver_sat_states(
                     update(
                         receiver_sat_state.carrier_lock_detector,
                         # The carrier loop's own verdict, over every record of the chunk.
-                        TrackingLoops.phase_locked(doppler_estimator_state),
+                        is_phase_locked(loop_state),
                         signal_duration,
                     ),
                     receiver_sat_state.time_in_lock + signal_duration,
@@ -560,37 +549,37 @@ function update_all_receiver_sat_states(
             # below the horizon — is forced out of lock, so that it is removed from tracking
             # and recovered through the normal reacquisition path. A fallback, where vector
             # tracking stops as a whole, hands every member back to its scalar loop instead.
-            new_navigation_cycle && is_released_for_cause(report) ? force_out_of_lock(state) :
-            state
+            # The report keeps a satellite's latest release, so each one is acted on once:
+            # in the chunk whose updates made it, however many ran.
+            is_released_for_cause(report, last_navigation_update_index) ?
+            force_out_of_lock(state) : state
         end
     end
     NamedTuple{group_keys}(new_vals)
 end
 
-# What the vector estimator reports of a satellite, read through these so that a scalar
-# estimator — which reports `nothing` — needs no method of its own.
+# What the vector loop reports of a satellite, read through these so that a scalar
+# tracking loop — which reports `nothing` — needs no method of its own.
 is_vector_loop_member(::Nothing) = false
-is_vector_loop_member(report) = report.tracked && report.in_vector_loop
+is_vector_loop_member(report) = report.vector_controlled
 
-is_released_for_cause(::Nothing) = false
-is_released_for_cause(report) =
-    report.release_reason == VT_INELIGIBLE || report.release_reason == VT_BELOW_HORIZON
+# Whether the vector loop released the satellite for cause in an update after
+# `last_navigation_update_index`, the last one the receiver read.
+is_released_for_cause(::Nothing, last_navigation_update_index) = false
+is_released_for_cause(report, last_navigation_update_index) =
+    report.release_update_index > last_navigation_update_index && (
+        report.release_reason == VT_INELIGIBLE || report.release_reason == VT_BELOW_HORIZON
+    )
 
-# The satellite's decoder after this chunk. Under vector tracking the estimator decodes
-# every satellite it steps, so the receiver takes its decoder over rather than decoding
-# the same bits a second time (it shares its buffers with the estimator's, which only the
-# health and data reads of this chunk see); a satellite the estimator has no record of
-# yet keeps its decoder. A scalar receiver decodes the data signal's soft bits itself.
-updated_decoder(::VectorPLLAndDLL, report, decoder, track_state, signal, prn) =
-    isnothing(report) ? decoder : report.decoder
-function updated_decoder(
-    ::AbstractDopplerEstimator,
-    report,
-    decoder,
-    track_state,
-    signal,
-    prn,
-)
+# The satellite's decoder after this chunk. Under vector tracking the vector loop decodes
+# every satellite it steps, so the receiver borrows its decoder (`get_decoder`) rather
+# than decoding the same bits a second time — its buffers are the vector loop's, which only
+# the health and data reads of this chunk see, and it is borrowed afresh every chunk; a
+# satellite the vector loop has no slot for yet keeps its decoder. A scalar receiver
+# decodes the data signal's soft bits itself.
+updated_decoder(::VectorTrackingLoop, decoder, track_state, signal, prn) =
+    something(get_decoder(track_state, ranging_signal(signal), prn), decoder)
+function updated_decoder(::AbstractTrackingLoop, decoder, track_state, signal, prn)
     group_key = signal_group_key(signal)
     data_idx = data_signal_index(signal)
     decode!(
@@ -607,35 +596,14 @@ function force_out_of_lock(state::ReceiverSatState)
     @set state.carrier_lock_detector = set_out_of_lock(state.carrier_lock_detector)
 end
 
-# Build a `TrackedSat` from an acquisition result, tracking `signals` (the
-# spec's `tracking_signals`: the ranging/driver signal first, the data signal
-# last — a one-tuple for a data-only spec). Acquisition ran on the pilot or the
-# data component (see `acquisition_signal`); either shares the spec's primary-code
-# epoch, so its code phase seeds every replica. Construction goes through
-# `create_tracked_sat` — the same constructor that pinned the `TrackState`'s
-# satellite-slot type in `ReceiverState` — so `merge_sats` accepts the sat.
-tracked_sat_from_acq(
-    acq::Acquisition.AcquisitionResults,
-    signals::Tuple{AbstractGNSSSignal,Vararg{AbstractGNSSSignal}},
-    num_ants::NumAnts,
-    doppler_estimator,
-) = create_tracked_sat(
-    signals,
-    acq.prn,
-    acq.code_phase,
-    acq.carrier_doppler,
-    num_ants,
-    doppler_estimator,
-)
-
 # The decoder of a re-acquired PRN. A scalar receiver owns its decoder and keeps its
 # decoded data, restarting only the sync. Under vector tracking the decoder it holds is
-# the estimator's (see `updated_decoder`), whose containers a freed slot may since have
-# handed to another satellite, so resetting it in place would wipe that satellite's
-# buffers. It takes a fresh one instead: the estimator restarts its own decoder when the
-# satellite registers, and its next report replaces this one.
-reacquired_decoder(::VectorPLLAndDLL, decoder, data, prn) = GNSSDecoderState(data, prn)
-reacquired_decoder(::AbstractDopplerEstimator, decoder, data, prn) =
+# borrowed from the vector loop (see `updated_decoder`), whose containers a freed slot may
+# since have handed to another satellite, so resetting it in place would wipe that
+# satellite's buffers. It takes a fresh one instead: the vector loop restarts its own
+# decoder when the satellite registers, and the next chunk borrows that one.
+reacquired_decoder(::VectorTrackingLoop, decoder, data, prn) = GNSSDecoderState(data, prn)
+reacquired_decoder(::AbstractTrackingLoop, decoder, data, prn) =
     reset_decoder_state!(decoder)
 
 # Returns `(track_state, receiver_sat_states, acquired_prns)`. `acquired_prns`
@@ -648,7 +616,6 @@ function update_states_from_acquisition_results(
     track_state,
     receiver_sat_states,
     signal,
-    num_ants,
 )
     group_key = signal_group_key(signal)
 
@@ -665,14 +632,14 @@ function update_states_from_acquisition_results(
     acquired_prns = map(res -> res.prn, acq_res_valids)
     isempty(acq_res_valids) && return track_state, receiver_sat_states, acquired_prns
 
-    # Build the decoder from the *data* signal, never from `res.system`: with
-    # pilot acquisition `res.system` is the dataless pilot, which has no decoder.
+    # Build the decoder from the *data* signal, never from `res.signal`: with
+    # pilot acquisition `res.signal` is the dataless pilot, which has no decoder.
     data = data_signal(signal)
     new_receiver_sat_states = map(acq_res_valids) do res
         decoder =
             res.prn in keys(receiver_sat_states) ?
             reacquired_decoder(
-                track_state.doppler_estimator,
+                get_tracking_loop(track_state),
                 receiver_sat_states[res.prn].decoder,
                 data,
                 res.prn,
@@ -680,18 +647,26 @@ function update_states_from_acquisition_results(
         ReceiverSatState(res, decoder, code_lock_threshold)
     end
 
-    tracking_sigs = tracking_signals(signal)
-    new_sat_states = [
-        tracked_sat_from_acq(res, tracking_sigs, num_ants, track_state.doppler_estimator) for res in acq_res_valids
-    ]
-
-    new_track_state = merge_sats(track_state, group_key, new_sat_states)
+    # Hand each detection over to tracking. The satellite starts from a copy of its
+    # group's template (see `ReceiverState`), seeded with the acquired code phase and
+    # Doppler. Acquisition ran on the pilot or the data component (see
+    # `acquisition_signal`); either shares the signal's primary-code epoch, so its code
+    # phase seeds every replica. `add_satellite!` replaces a re-acquired PRN in place.
+    for res in acq_res_valids
+        track_state = add_satellite!(
+            track_state;
+            prn = res.prn,
+            group_key,
+            code_phase = res.code_phase,
+            carrier_doppler = res.carrier_doppler,
+        )
+    end
 
     new_receiver_sat_states_dictionary = merge(
         receiver_sat_states,
         Dictionary(acquired_prns, new_receiver_sat_states),
     )
-    new_track_state, new_receiver_sat_states_dictionary, acquired_prns
+    track_state, new_receiver_sat_states_dictionary, acquired_prns
 end
 
 # Type-stable fold over the constellations: threads the shared TrackState and
@@ -739,7 +714,6 @@ function acquire_satellites(
     interm_freq,
     acq_pfa,
     code_lock_cn0_threshold,
-    num_ants,
     num_samples,
     run_periodic_acquisition,
     subsample_interpolation,
@@ -753,7 +727,6 @@ function acquire_satellites(
         interm_freq,
         acq_pfa,
         code_lock_cn0_threshold,
-        num_ants,
         num_samples,
         subsample_interpolation,
     )
@@ -762,7 +735,7 @@ function acquire_satellites(
         missing_satellites = vcat(
             filter(
                 prn -> !(prn in keys(receiver_sat_states)),
-                collect(acq_plan.avail_prns),
+                searched_prns(acq_plan),
             ),
             collect(
                 keys(
@@ -784,7 +757,6 @@ function acquire_satellites(
                 interm_freq,
                 acq_pfa,
                 code_lock_cn0_threshold,
-                num_ants,
                 num_samples,
                 subsample_interpolation,
             )
@@ -793,11 +765,19 @@ function acquire_satellites(
     track_state, receiver_sat_states
 end
 
+# A group's acquisition plans: none without PRNs, one, or one per bit period its PRNs
+# broadcast at (see `plan_band_acquisition`), each searching the PRNs it was built for.
+acquisition_plans(plan::Acquisition.AcquisitionPlan) = (plan,)
+acquisition_plans(plans::Tuple) = plans
+searched_prns(acq_plan) =
+    reduce(vcat, map(plan -> collect(plan.prns), acquisition_plans(acq_plan)); init = Int[])
+
 # One acquisition pass over `prns` on the buffered window, merged back into the
 # receiver: acquire, advance the detected code phases to the current frame, then
 # update the tracking and satellite states. Shared by the periodic scan and fast
 # reacquisition, which differ only in how they select `prns` and what they do
-# with the returned `acquired_prns`.
+# with the returned `acquired_prns`. Each of the group's plans searches the PRNs among
+# `prns` it was built for; a recursion over the plans' tuple keeps it type-stable.
 function acquire_and_update_states(
     track_state,
     receiver_sat_states,
@@ -805,10 +785,68 @@ function acquire_and_update_states(
     acq_plan,
     acquisition_buffer,
     prns,
-    interm_freq,
+    args...,
+)
+    acquire_on_plans(
+        track_state,
+        receiver_sat_states,
+        Int[],
+        acquisition_plans(acq_plan),
+        signal,
+        acquisition_buffer,
+        prns,
+        args,
+    )
+end
+
+acquire_on_plans(track_state, receiver_sat_states, acquired_prns, ::Tuple{}, _, _, _, _) =
+    track_state, receiver_sat_states, acquired_prns
+function acquire_on_plans(
+    track_state,
+    receiver_sat_states,
+    acquired_prns,
+    plans::Tuple,
+    signal,
+    acquisition_buffer,
+    prns,
+    args,
+)
+    plan = first(plans)
+    plan_prns = filter(in(plan.prns), prns)
+    if !isempty(plan_prns)
+        track_state, receiver_sat_states, plan_acquired_prns = acquire_with_plan(
+            track_state,
+            receiver_sat_states,
+            signal,
+            plan,
+            acquisition_buffer,
+            plan_prns,
+            args...,
+        )
+        append!(acquired_prns, plan_acquired_prns)
+    end
+    acquire_on_plans(
+        track_state,
+        receiver_sat_states,
+        acquired_prns,
+        Base.tail(plans),
+        signal,
+        acquisition_buffer,
+        prns,
+        args,
+    )
+end
+
+function acquire_with_plan(
+    track_state,
+    receiver_sat_states,
+    signal,
+    acq_plan,
+    acquisition_buffer,
+    prns,
+    intermediate_frequency,
     acq_pfa,
     code_lock_cn0_threshold,
-    num_ants,
     num_samples,
     subsample_interpolation,
 )
@@ -816,7 +854,7 @@ function acquire_and_update_states(
         acq_plan,
         SampleBuffers.get_samples(acquisition_buffer),
         prns;
-        interm_freq,
+        intermediate_frequency,
         subsample_interpolation,
     )
 
@@ -829,7 +867,6 @@ function acquire_and_update_states(
         track_state,
         receiver_sat_states,
         signal,
-        num_ants,
     )
 end
 
@@ -851,12 +888,15 @@ function correct_code_phases(acq_res, acquisition_buffer, num_samples)
 end
 
 function advance_code_phase(acq_res::Acquisition.AcquisitionResults, num_samples)
+    signal = acq_res.signal
+    # The replica's code frequency: the nominal chip rate plus the carrier Doppler scaled
+    # onto the code.
+    code_freq =
+        get_chip_rate(signal) +
+        acq_res.carrier_doppler * get_chip_rate_to_center_frequency_ratio(signal)
     advanced_code_phase = mod(
-        (
-            get_code_frequency(acq_res.system) +
-            acq_res.carrier_doppler * get_code_center_frequency_ratio(acq_res.system)
-        ) * num_samples / acq_res.sampling_frequency + acq_res.code_phase,
-        get_code_length(acq_res.system),
+        code_freq * num_samples / acq_res.sampling_frequency + acq_res.code_phase,
+        get_code_length(signal),
     )
     # Copy every field and override only the advanced code phase.
     @set acq_res.code_phase = advanced_code_phase
@@ -896,7 +936,6 @@ function try_to_reacquire_lost_satellites(
     interm_freq,
     acq_pfa,
     code_lock_cn0_threshold,
-    num_ants,
     num_samples,
     subsample_interpolation,
 )
@@ -920,7 +959,6 @@ function try_to_reacquire_lost_satellites(
         interm_freq,
         acq_pfa,
         code_lock_cn0_threshold,
-        num_ants,
         num_samples,
         subsample_interpolation,
     )
