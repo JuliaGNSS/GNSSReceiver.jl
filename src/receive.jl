@@ -49,13 +49,12 @@ struct SatelliteDataOfInterest{P<:Union{<:Complex,<:AbstractVector{<:Complex}}}
     is_in_lock::Bool
 end
 
-# Back-compat / convenience: a satellite summary built without VT membership defaults to
-# not being in the vector loop, and one built without a readiness or lock flag to being
-# ready and locked. The defaults point in opposite directions on purpose: absent membership
-# is genuinely "not a member", whereas absent readiness or lock is absent *information*, and
-# reporting either as false would recolour an older caller's display for a satellite it
-# never made any claim about. The receiver itself always fills all three in
-# (`build_sat_data`).
+# Satellite summaries with defaults for the trailing flags: without VT membership a
+# satellite is not in the vector loop, and without a readiness or lock flag it is ready and
+# locked. The defaults point in opposite directions on purpose: absent membership is
+# genuinely "not a member", whereas absent readiness or lock is absent *information*, and
+# reporting either as false would recolour a display for a satellite nobody made a claim
+# about. The receiver itself always fills all three in (`build_sat_data`).
 SatelliteDataOfInterest(
     cn0,
     prompt::P,
@@ -182,7 +181,7 @@ struct ReceiverDataOfInterest{S<:SatelliteDataOfInterest}
     vt::Union{Nothing,VTStatus}
 end
 
-# Back-compat / convenience: a snapshot built without VT status defaults to disabled.
+# A snapshot without a VT status: vector tracking disabled.
 ReceiverDataOfInterest(
     sat_data::Dictionary{Tuple{Symbol,Int},S},
     pvt,
@@ -483,14 +482,14 @@ The band channels must deliver equal-length frames from one shared time base (e.
 capture split by front-end channel) so one frame per band stays aligned each step. The
 number of antenna channels in each `SignalChannel` must equal `N` in `num_ants`.
 
-Sampled at `sampling_freq`, each chunk is processed by [`process`](@ref) in a spawned
-task; one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that produced
-it, and at least every 1.5 `pvt_update_interval` while there is none. Acquisition
-(Acquisition 2 FM-DBZP with CFAR) runs at most every `acquisition_interval`; its coherent
+Sampled at `sampling_freq`, each chunk is processed by [`process`](@ref) in a spawned task;
+one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that produced it, and
+at least every 1.5 `pvt_update_interval` while there is none. Acquisition (Acquisition's
+FM-DBZP search with CFAR detection) runs at most every `acquisition_interval`; its coherent
 length and Doppler resolution are derived per signal from the tracking loop pull-in range,
-and `prns` restricts the search (`nothing` ⇒ each constellation's default range, a per-GNSS
-`NamedTuple`/`Dict` keyed by `get_constellation_id`, or a plain collection applied to
-every signal). A satellite is declared locked from its CN0 — referred to a one-code-block
+and `prns` restricts the search (`nothing` ⇒ each constellation's default range, a
+per-GNSS `NamedTuple`/`Dict` keyed by `get_constellation_id`, or a plain collection applied
+to every signal). A satellite is declared locked from its CN0 — referred to a one-code-block
 record, so an `N`-block record locks at `10·log10(N)` dB less — against
 `code_lock_cn0_threshold` (`nothing` ⇒ each signal's
 `GNSSReceiver.get_default_code_lock_cn0_threshold`, 30 dB-Hz), and contributes to the PVT
@@ -703,7 +702,7 @@ function receive(
     # `state` and `last_output` are updated every frame. Captured in a reassigned
     # closure variable Julia would lower each to an untyped `Core.Box`, making every
     # field access dynamic; a typed `Ref` captured once (only its contents change)
-    # keeps the loop type-stable (see GNSSReceiver.jl PR #90).
+    # keeps the loop type-stable.
     state_ref = Ref(initial_state)
     last_output_ref = Ref(-Inf * 1.0s)
     Base.errormonitor(

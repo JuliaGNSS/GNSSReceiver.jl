@@ -858,8 +858,7 @@ function advance_code_phase(acq_res::Acquisition.AcquisitionResults, num_samples
         ) * num_samples / acq_res.sampling_frequency + acq_res.code_phase,
         get_code_length(acq_res.system),
     )
-    # AcquisitionResults gained fields in Acquisition v2; copy all of them and only
-    # override the advanced code phase instead of reconstructing positionally.
+    # Copy every field and override only the advanced code phase.
     @set acq_res.code_phase = advanced_code_phase
 end
 
