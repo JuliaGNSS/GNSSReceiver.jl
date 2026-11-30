@@ -143,7 +143,8 @@ let
         got_pvt = false
         last_pvt = nothing
         last_sat_data = nothing
-        # sat_data / pvt.sats are keyed by (get_signal_id, prn); reduce to bare PRNs here.
+        # sat_data / pvt.observations are keyed by (get_signal_id, prn); reduce to bare PRNs
+        # here.
         acquired_prns = Set{Int}()
         healthy_prns = Set{Int}()
 
@@ -189,8 +190,7 @@ let
         expected_velocity = [0.535, -0.064, 0.655]                             # m/s
         # Final-fix epoch: the last scalar solve falls on the 100 ms grid.
         expected_time = TAIEpoch(2017, 9, 10, 22, 57, 20.650)                  # final-fix epoch (TAI)
-        expected_time_correction = -2.0226547144e7                             # receiver clock bias (metres)
-        expected_relative_clock_drift = 7.40e-7                                # dimensionless
+        expected_clock_drift = 7.40e-7 * 299792458.0                           # m/s
         expected_gdop = 1.62
         expected_pdop = 1.45
         expected_hdop = 0.91
@@ -232,9 +232,12 @@ let
         @test last_pvt.time isa TAITime
         @test abs(AstroTime.value(TAIEpoch(last_pvt.time) - expected_time)) < 0.001
 
-        # Receiver clock bias (now in metres) and drift
-        @test isapprox(ustrip(u"m", last_pvt.time_correction), expected_time_correction, rtol = 1e-4)
-        @test isapprox(last_pvt.relative_clock_drift, expected_relative_clock_drift, rtol = 0.05)
+        # Receiver clock drift (m/s)
+        @test isapprox(
+            ustrip(u"m/s", last_pvt.clock_drift),
+            expected_clock_drift,
+            rtol = 0.05,
+        )
 
         # DOPs depend only on satellite geometry; reproducible to ~1%.
         @test isapprox(last_pvt.dop.GDOP, expected_gdop, rtol = 0.05)
@@ -244,7 +247,7 @@ let
         @test isapprox(last_pvt.dop.TDOP, expected_tdop, rtol = 0.05)
 
         # All 11 healthy sats should be in the fix.
-        @test length(last_pvt.sats) == 11
+        @test length(last_pvt.observations) == 11
 
         # Per-satellite CN0 at the time of the final PVT fix: ±1 dB-Hz catches sensitivity
         # regressions in the correlator/post-corr filter and in the noise reference the
@@ -332,15 +335,15 @@ let
     end
 
     # Run the same recording with vector tracking: the receiver starts on the vector
-    # estimator's scalar fallback loops, switches to the navigation filter with the
+    # loop's scalar fallback loops, switches to the navigation filter with the
     # first scalar fix, and from then on every emitted PVT solution comes from the
     # filter with the loops closed centrally. Assert against the same ground truth as
     # the scalar baseline, for both measurement sets — pseudoranges + pseudorange
     # rates (VDFLL) and pseudoranges only (VDLL).
     @testset "ION RTL-SDR vector tracking integration test" begin
         # Deliberately in MHz (not Hz) while the IF below is in Hz: a real front end mixes
-        # units this way, and `Tracking.BandMeasurement`'s `promote` then collapses both to
-        # the SI base `s^-1`, which the `Hz`-typed loop states reject. This unit choice
+        # units this way, and `BandSamples`' `promote` then collapses both to the SI base
+        # `s^-1`, which the `Hz`-typed loop states reject. This unit choice
         # guards the `uconvert(Hz, …)` normalisation in `process` (regression for the VT
         # first-fix crash). Do not "tidy" this back to Hz.
         sampling_freq = 2.048u"MHz"
@@ -360,9 +363,9 @@ let
         extract = function (receiver_state)
             (
                 data = GNSSReceiver.default_data_of_interest(receiver_state),
-                vt_running = TrackingLoops.navigation_status(
-                    receiver_state.track_state.doppler_estimator,
-                ).running,
+                vt_running = get_navigation_status(
+                    get_tracking_loop(receiver_state.track_state),
+                ).vector_tracking_active,
                 num_vt_sats = count(
                     state -> state.vector_controlled,
                     receiver_state.receiver_sat_states.GPSL1CA,
@@ -407,7 +410,8 @@ let
         @test !isnothing(last)
 
         pvt = last.data.pvt
-        @info "Vector tracking final fix" pvt.time pvt.position num_sats = length(pvt.sats)
+        @info "Vector tracking final fix" pvt.time pvt.position num_satellites =
+            length(pvt.observations)
 
         # The same receiver location as the scalar baseline (Sep 10, 2017,
         # Oegstgeest, NL). The navigation filter's pseudoranges are atmosphere-
@@ -435,7 +439,7 @@ let
         @test abs(AstroTime.value(TAIEpoch(pvt.time) - expected_final_time)) < 1.0
 
         # The filter reports a full measurement geometry at the end of the run.
-        @test length(pvt.sats) >= 7
+        @test length(pvt.observations) >= 7
         @test !isnothing(pvt.dop)
 
         # RINEX under vector tracking: the navigation filter counts its clock bias from its
@@ -525,7 +529,7 @@ let
             @test maximum(abs, third_difference) < 0.5
         end
 
-        # `SatInfo.residual` is the POST-fit pseudorange residual — the same
+        # `ObservationResiduals.residual` is the POST-fit pseudorange residual — the same
         # quantity the scalar `calc_pvt` reports, in the same observed − computed
         # orientation — so a vector-tracking solution is directly comparable with a
         # scalar one. Reporting the filter's pre-fit innovation here instead would
@@ -541,18 +545,17 @@ let
         # unaffected — but it does inflate the reported residual RMS relative to
         # a scalar solve. Tracked as an open issue; asserted loosely here so a
         # regression in the per-satellite part is still caught.
-        residuals = [ustrip(u"m", info.residual) for info in pvt.sats]
+        residuals = [ustrip(u"m", info.residual) for info in pvt.observations]
         @test all(isfinite, residuals)
         common_mode = sum(residuals) / length(residuals)
         scatter = sqrt(sum(abs2, residuals .- common_mode) / length(residuals))
         @test scatter < 15.0
         @test abs(common_mode) < 80.0
 
-        # `SatInfo.rate_residual` is the range-rate counterpart, formed from the
-        # carrier-Doppler (FLL) measurements the VDFLL fuses alongside the
-        # pseudoranges. It is the independent half of the diagnostic: a satellite
-        # can carry a clean pseudorange residual and still disagree with the
-        # velocity/clock-drift solution.
+        # `ObservationResiduals.rate_residual` is the range-rate counterpart, formed from
+        # the carrier-Doppler (FLL) measurements the VDFLL fuses alongside the pseudoranges.
+        # It is the independent half of the diagnostic: a satellite can carry a clean
+        # pseudorange residual and still disagree with the velocity/clock-drift solution.
         #
         # Unlike the pseudorange residual above, this one does *not* inherit a large
         # common mode from the code-phase lag — the lag is a phase offset, not a rate
@@ -562,7 +565,7 @@ let
         # measurement quality itself, not a vector-loop artefact. Bounded with
         # headroom so a real regression — a sign flip, a wavelength/Hz mix-up, or a
         # missing FLL contribution — still shows up.
-        rate_residuals = [ustrip(u"m/s", info.rate_residual) for info in pvt.sats]
+        rate_residuals = [ustrip(u"m/s", info.rate_residual) for info in pvt.observations]
         @test all(isfinite, rate_residuals)
         rate_common_mode = sum(rate_residuals) / length(rate_residuals)
         rate_scatter =

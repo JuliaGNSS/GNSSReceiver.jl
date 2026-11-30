@@ -26,13 +26,12 @@ list lives in the [`receive` docstring](@ref receive) at the bottom of the page.
   (All signals in the tuple must share one RF band; mixing bands — e.g. L1 and L5 —
   throws.)
 
-  !!! note "Galileo E1B needs a high sampling frequency — or its BOC(1,1) approximation"
-      `GalileoE1B()` is the full CBOC(6,1,1/11) signal, whose BOC(6,1) component
-      requires a sampling frequency above ~12.3 MHz (Nyquist for the 6.138 MHz
-      subcarrier). At typical low SDR rates — like the 2.048 MHz used in the examples
-      on these pages — use `GalileoE1B_BOC11()` instead, the BOC(1,1) approximation
-      that ignores the BOC(6,1) component and correlates fine at low rates (at a small
-      C/N₀ penalty).
+  !!! note "Galileo E1B's full CBOC signal needs a high sampling frequency"
+      `GalileoE1B()` builds the BOC(1,1) replica, which ignores the BOC(6,1) component
+      of the CBOC(6,1,1/11) signal and correlates fine at typical low SDR rates — like
+      the 2.048 MHz used in the examples on these pages — at a small C/N₀ penalty. The
+      full signal, `GalileoE1B(CBOC)` (likewise `GalileoE1C(CBOC)`), requires a
+      sampling frequency above ~12.3 MHz (Nyquist for the 6.138 MHz subcarrier).
 
 - For **several RF bands**, use the multi-band method: a tuple of measurement channels
   (one per band), a tuple of per-band signal groups and a tuple of
@@ -89,12 +88,12 @@ carry them; BeiDou B1C/B2a/B2b to the BDS-3 MEO/IGSO range 19-50).
 |---|---|---|
 | `num_ants` | `NumAnts(1)` | Number of antenna channels. Must match the columns of the measurement channel(s). |
 | `intermediate_frequency` / `intermediate_frequencies` | `0.0u"Hz"` | Intermediate frequency of the incoming samples (single-band `intermediate_frequency`; a tuple `intermediate_frequencies` for the multi-band method). |
-| `downconvert_and_correlator` | auto (by element type) | The correlator backend. `nothing` auto-selects: Tracking's fast integer backend for `Complex{Int16}` samples, the float `CPUThreadedDownconvertAndCorrelator()` otherwise. Pass one explicitly to override. |
+| `downconvert_and_correlator` | auto (by element type) | The correlator backend. `nothing` auto-selects: Tracking's fast integer backend for `Complex{Int16}` samples, the float `CPUDownconvertAndCorrelator(; threaded = true)` otherwise. Pass one explicitly to override. |
 | `max_sample_amplitude` | `nothing` | Front-end full-scale (largest `\|real\|`/`\|imag\|` of any sample, e.g. `2^11` for a 12-bit ADC). **Required** for `Complex{Int16}` samples (the integer backend); ignored for float samples or when `downconvert_and_correlator` is given. |
 
 The correlator backend is auto-selected from the sample element type: `Complex{Int16}`
 recordings use Tracking's fast integer downconvert-and-correlator (which needs `max_sample_amplitude`),
-and every other element type uses the float `CPUThreadedDownconvertAndCorrelator()`. You can
+and every other element type uses the float `CPUDownconvertAndCorrelator(; threaded = true)`. You can
 therefore either pass `Complex{Int16}` samples with `max_sample_amplitude`, or read integer recordings
 as `ComplexF32` (`read_uint8_iq_file(...; center = 127.5, type = ComplexF32)`) to use the
 float backend with no full-scale value. See [Getting Started](@ref).
@@ -121,23 +120,23 @@ detector construction from per-signal defaults; see their docstrings in the
 
 The CN0 threshold is referred to a record spanning **one primary code period**, because what
 decides detectability is the post-integration SNR `CN0 · T` rather than CN0 on its own.
-When tracking integrates over `N` code blocks per record, a satellite therefore holds lock
+When tracking integrates over `N` code periods per record, a satellite therefore holds lock
 at `10·log10(N)` dB less CN0 — 3 dB at two blocks — since the longer coherent integration
 recovers exactly that much. Anchoring to the code period rather than to the bit period
 keeps the number meaning the same thing for the default one-block cadence and stays
 defined for pilot signals, which have no bit rate.
 
 The CN0 itself is estimated by Tracking, whose default estimator is the measured noise
-reference (`NoiseRefCN0Estimator`): it divides each record's prompt power
+reference (`NoiseReferencedCN0Estimator`): it divides each record's prompt power
 by a noise density measured by despreading the signal's own code at a randomised phase,
 through the same correlator the satellites go through, rather than inferring a floor from
 the prompt stream. The receiver provisions one such reference per tracked signal
 automatically, so nothing has to be configured for it.
 
 It has no noise-only floor to clear — on pure noise the estimate is `-Inf dBHz` or single
-digits, against the moment ratio's ~27.6 dB-Hz — so a dead or falsely acquired channel drops
-out of lock promptly rather than clearing a 30 dB-Hz threshold on ~19 % of records. And
-because the floor is measured rather than inferred, the number is the true CN0: a
+digits, against the moment ratio's median ~24 dB-Hz — so a dead or falsely acquired channel
+drops out of lock promptly rather than clearing a 30 dB-Hz threshold on ~10 % of records.
+And because the floor is measured rather than inferred, the number is the true CN0: a
 narrowband/wideband ratio, which charges the loop's phase noise to the signal, reads a
 median 1.0 dB lower on the ION reference recording, and up to 2.4 dB lower on the least
 steadily tracked satellite. The threshold defaults per signal
@@ -279,16 +278,16 @@ data_channel = receive(
 
 By default every satellite closes its own code/carrier loops (scalar tracking).
 `vector_tracking = true` switches the receiver to vector tracking, run by the
-[`VectorPLLAndDLL`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/)
-Doppler estimator of TrackingLoops.jl. Its navigation engine decodes every satellite's
+[`VectorTrackingLoop`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/)
+tracking loop of TrackingLoops.jl. Its navigation processor decodes every satellite's
 navigation message, solves the scalar PVT and, once a first fix is available, a navigation
 Kalman filter fuses all satellites' accumulated discriminator outputs into one
 position/velocity/clock solution and closes every tracking loop centrally from it (a vector
 delay/frequency lock loop, VDFLL). Weak or briefly obscured satellites are carried through
 outages by the collective solution, and the emitted PVT solutions come from the navigation
-filter, one per navigation cycle of `pvt_update_interval`. They carry the same
+filter, one per navigation update every `pvt_update_interval`. They carry the same
 per-satellite diagnostics as a scalar fix, including the post-fit pseudorange and
-range-rate residuals (`SatInfo.residual` and `SatInfo.rate_residual`).
+range-rate residuals (`ObservationResiduals.residual` and `ObservationResiduals.rate_residual`).
 
 ```julia
 data_channel = receive(
@@ -303,7 +302,7 @@ as the scalar solve: the filter estimates one receiver clock bias per GNSS time 
 per band beyond a reference band. The pseudorange measurements are corrected for the
 broadcast ionospheric model and the Saastamoinen tropospheric delay, exactly like
 `calc_pvt` (toggled by the same `enable_ionospheric_correction` /
-`enable_tropospheric_correction` keywords). The engine admits a satellite to its solution
+`enable_tropospheric_correction` keywords). The vector loop admits a satellite to its solution
 on its own test — bit sync, a C/N₀ above the receiver's code-lock threshold (30 dB-Hz,
 see the lock detectors above; `receive` and `ReceiverState` take `code_lock_cn0_threshold`
 to change it), a decoded and healthy navigation message — so `time_in_lock_before_calculating_pvt`
@@ -311,10 +310,10 @@ applies to scalar tracking only.
 
 A [`CombinedSignal`](@ref GNSSReceiver.CombinedSignal) works under vector tracking as under
 scalar tracking: the satellite ranges on the dataless pilot, whose prompt has no data-bit
-transitions, and the engine decodes the data component.
+transitions, and the vector loop decodes the data component.
 
 `vector_tracking = true` runs the filter with its default configuration. To configure it,
-pass a [`NavigationFilterConfig`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/)
+pass a [`NavFilterConfig`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/)
 (re-exported from TrackingLoops.jl) instead — it both enables vector tracking and describes
 the platform and the front end, which is worth doing whenever either is known: the defaults
 assume vehicular dynamics and a TCXO-grade oscillator, and both the dynamics
@@ -327,9 +326,9 @@ how long the filter may coast before falling back to scalar tracking:
 ```julia
 data_channel = receive(
     measurement_channel, (GPSL1CA(), GalileoE1B()), 2.048e6u"Hz";
-    vector_tracking = NavigationFilterConfig(;
+    vector_tracking = NavFilterConfig(;
         acceleration_noise_std = 1.0u"m/s^2",   # pedestrian dynamics
-        insufficient_meas_timeout = 30.0u"s",
+        measurement_deficit_timeout = 30.0u"s",
     ),
 )
 ```

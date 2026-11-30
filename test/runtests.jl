@@ -16,19 +16,15 @@ using Test,
     Dictionaries,
     LinearAlgebra,
     Scratch
-# The loop core Tracking does not re-export: the Doppler and C/N₀ estimators the tests
-# build and inspect. Imported by name, since TrackingLoops' wholesale exports (e.g.
-# `normalize`) would clash with names the tests use from elsewhere.
+# The loop core Tracking does not re-export: the tracking loops and C/N₀ estimators the
+# tests build and inspect. Imported by name, since TrackingLoops' wholesale exports would
+# clash with names the tests use from elsewhere.
 import TrackingLoops
 using TrackingLoops:
-    ConventionalAssistedPLLAndDLL,
-    ConventionalPLLAndDLL,
+    ScalarTrackingLoop,
     MomentsCN0Estimator,
-    NoiseRefCN0Estimator,
-    VectorPLLAndDLL
-
-# Unexported PositionVelocityTime types the GUI tests build solutions from.
-using PositionVelocityTime: DOP, SupportedTimeSystem
+    NoiseReferencedCN0Estimator,
+    VectorTrackingLoop
 
 using InteractiveUtils: subtypes
 using JLD2: load

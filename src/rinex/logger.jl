@@ -51,7 +51,7 @@ Base.@kwdef mutable struct EpochSteering
 end
 
 """
-    RinexLogger(config, band_signals, interm_freqs, sampling_freq; approximate_year,
+    RinexLogger(config, band_signals, interm_freqs; approximate_year,
                 pvt_update_interval = 100ms)
 
 Turns the receiver state of each processed chunk into RINEX 3.05 output. [`receive`](@ref)
@@ -115,13 +115,12 @@ end
 function RinexLogger(
     config::RinexConfig,
     band_signals::Tuple,
-    interm_freqs::Tuple,
-    sampling_freq;
+    interm_freqs::Tuple;
     approximate_year::Integer = year(now(UTC)),
     pvt_update_interval = 100ms,
 )
     check_rinex_config(config)
-    obs_codes, layouts = rinex_layout(band_signals, interm_freqs, sampling_freq)
+    obs_codes, layouts = rinex_layout(band_signals, interm_freqs)
     satellite_systems = unique(layout.satellite_system for layout in values(layouts))
     # The writers are opened here rather than inside the task so that an unwritable path
     # fails at the `receive` call. A file named by the convention is named when it is
@@ -257,7 +256,7 @@ offset instead, which differs from this integral alike for every satellite.
 function update_clock_phase!(clock::ReceiverClockPhase, pvt, runtime)
     isnan(clock.first_runtime) && (clock.first_runtime = runtime)
     if !isnothing(pvt.time)
-        drift = pvt.relative_clock_drift
+        drift = relative_clock_drift(pvt)
         clock.phase +=
             isnan(clock.drift) ? drift * (runtime - clock.first_runtime) :
             0.5 * (clock.drift + drift) * (runtime - clock.runtime)

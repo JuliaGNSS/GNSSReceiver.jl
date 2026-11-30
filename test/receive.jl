@@ -123,7 +123,7 @@ end
     # A custom payload instead of the default ReceiverDataOfInterest: the runtime and
     # the number of currently tracked satellites.
     my_extract(rs) =
-        (runtime = rs.runtime, num_sats = length(Tracking.get_sat_states(rs.track_state)))
+        (runtime = rs.runtime, num_sats = length(Tracking.get_tracked_sats(rs.track_state)))
 
     # `pvt_update_interval = 4u"ms"` (one chunk) makes every chunk emit a payload, so
     # the 80 ms noise run yields a real sequence rather than a single snapshot.
@@ -165,7 +165,7 @@ end
     # `Base.promote_op` yields a non-concrete type, so `receive` falls back to
     # calling `extract` on the initial state to learn the concrete payload type.
     opaque_extract(rs) =
-        Base.inferencebarrier(length(Tracking.get_sat_states(rs.track_state)))::Any
+        Base.inferencebarrier(length(Tracking.get_tracked_sats(rs.track_state)))::Any
 
     data_channel = receive(
         measurement_channel,

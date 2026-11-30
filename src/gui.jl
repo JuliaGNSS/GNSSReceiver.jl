@@ -56,11 +56,6 @@ const BAND_ABBREVIATIONS = Dict(
     :GPSL5Q => "L5",
     :GalileoE1B => "E1",
     :GalileoE1C => "E1",
-    # BOC(1,1)-approximation E1 variants share the E1 band, so they get the same
-    # abbreviation as the full-CBOC E1B/E1C — the modulation approximation is a
-    # tracking-internal detail, not a distinct band to the user.
-    :GalileoE1B_BOC11 => "E1",
-    :GalileoE1C_BOC11 => "E1",
     :GalileoE5aI => "E5a",
     :GalileoE5aQ => "E5a",
     :GalileoE5bI => "E5b",
@@ -95,10 +90,6 @@ const DISPLAYED_SIGNALS = (
     GPSL5Q,
     GalileoE1B,
     GalileoE1C,
-    # The BOC(1,1) approximations rank next to the full-CBOC E1B/E1C they stand in for,
-    # for the same reason they share their band token.
-    GalileoE1B_BOC11,
-    GalileoE1C_BOC11,
     GalileoE5aI,
     GalileoE5aQ,
     # `GalileoE5aQP` is deliberately absent: the E5a quasi-pilot is an acquisition aid
@@ -137,9 +128,10 @@ const CONSTELLATION_NAMES =
 
 # Constellation of a `get_signal_id` symbol, used to group, order and colour satellites in
 # the CN0 bars and the DOA plot. Keyed by symbol because that is what `sat_data` and
-# `pvt.sats` carry — the signal *type* is long gone by the time the GUI runs. A signal the
-# GUI does not know (e.g. one defined downstream) falls into `:Other`, which the letter,
-# order and colour tables all carry an entry for, so the GUI degrades instead of erroring.
+# `pvt.observations` carry — the signal *type* is long gone by the time the GUI runs. A
+# signal the GUI does not know (e.g. one defined downstream) falls into `:Other`, which the
+# letter, order and colour tables all carry an entry for, so the GUI degrades instead of
+# erroring.
 constellation_of(signal_id::Symbol) = get(SIGNAL_CONSTELLATIONS, signal_id, :Other)
 
 # Display name of a constellation id, for the DOA legend. An unknown constellation prints
@@ -171,7 +163,7 @@ sat_sort_key((signal_id, prn)::Tuple{Symbol,Int}) = (
 # Every frequency band the GUI ranks and labels, used for the inter-frequency biases. As
 # types, for the same reason as `DISPLAYED_SIGNALS`. The order written here is immaterial —
 # `BAND_ORDER` sorts them — so this is simply the set of bands GNSSSignals defines.
-const DISPLAYED_BANDS = (L1, L2, L5, B1I, B3I, E5b, E6)
+const DISPLAYED_BANDS = (L1, L2, L5, B1I, B3, E5b, E6)
 
 # Rank and display name per band, keyed by `get_band_id` — exactly what
 # `pvt.inter_frequency_biases` is keyed by. The name comes from `get_band_name`; here it is
@@ -213,9 +205,10 @@ function ifbs_vs_lowest_band(pvt)
     isempty(pvt.inter_frequency_biases) && return out
     # Difference graph: an undirected edge band—reference weighted by bias[band] - bias[ref].
     adj = Dict{Symbol,Vector{Tuple{Symbol,typeof(1.0m)}}}()
-    for (band, ifb) in pvt.inter_frequency_biases
-        push!(get!(() -> Tuple{Symbol,typeof(1.0m)}[], adj, band), (ifb.reference, ifb.value))
-        push!(get!(() -> Tuple{Symbol,typeof(1.0m)}[], adj, ifb.reference), (band, -ifb.value))
+    for (band, ifb) in pairs(pvt.inter_frequency_biases)
+        reference = ifb.reference_band
+        push!(get!(() -> Tuple{Symbol,typeof(1.0m)}[], adj, band), (reference, ifb.value))
+        push!(get!(() -> Tuple{Symbol,typeof(1.0m)}[], adj, reference), (band, -ifb.value))
     end
     rank(b) = get(BAND_ORDER, b, 99)
     visited = Set{Symbol}()
@@ -253,7 +246,7 @@ function isbs_vs_lowest_system(pvt)
     out = Tuple{Any,typeof(1.0m),Any}[]
     isempty(pvt.inter_system_biases) && return out
     bias = Dict{Any,typeof(1.0m)}(pvt.reference_system => 0.0m)
-    for (time_system, v) in pvt.inter_system_biases
+    for (time_system, v) in pairs(pvt.inter_system_biases)
         bias[time_system] = v
     end
     rank(s) = get(TIME_SYSTEM_ORDER, get_time_system_id(s), 99)
@@ -352,16 +345,15 @@ function _fmt2(x)
     isnothing(dot) ? s * ".00" : s * '0'^max(0, 2 - (length(s) - dot))
 end
 
-# The PVT solution's internals as text lines: DOP, inter-system and inter-frequency
-# biases (metres), and residual RMS in both domains — range and range rate, overall
-# and broken down per signal, which is why the block is named for the residuals
-# rather than for the pseudoranges one of its two columns is about. Appended
-# below the position/velocity/time block in the combined panel. The residuals are
-# greyed out until the solution is over-determined — with only
-# `3 + #time-systems + #extra-bands` satellites the least-squares residual is ~0 by
-# construction, so its RMS is meaningless. Sections that don't apply (no
-# inter-system bias for a single constellation, no inter-frequency bias for a single
-# band) are omitted. Only called with a fix present, so no "waiting" fallback.
+# The PVT solution's internals as text lines: DOP, inter-system and inter-frequency biases
+# (metres), and residual RMS in both domains — range and range rate, overall and broken down
+# per signal, which is why the block is named for the residuals rather than for the
+# pseudoranges one of its two columns is about. Appended below the position/velocity/time
+# block in the combined panel. The residuals are greyed out until the solution is
+# over-determined — with only as many measurements as unknowns the least-squares residual is
+# ~0 by construction, so its RMS is meaningless. Sections that don't apply (no inter-system
+# bias for a single constellation, no inter-frequency bias for a single band) are omitted.
+# Only called with a fix present, so no "waiting" fallback.
 function pvt_details_lines(pvt)
     lines = String[]
 
@@ -405,16 +397,20 @@ function pvt_details_lines(pvt)
         end
     end
 
-    if !isempty(pvt.sats)
-        n = length(pvt.sats)
+    if !isempty(pvt.observations)
+        n = length(pvt.observations)
         # Estimated unknowns: 3 position + one clock per time system (reference +
-        # each inter-system bias) + one per extra band.
-        num_unknowns = 3 + (1 + length(pvt.inter_system_biases)) + length(pvt.inter_frequency_biases)
+        # each inter-system bias) + one per extra band, less one per inter-system bias
+        # taken from a broadcast time offset rather than estimated.
+        num_unknowns =
+            3 + (1 + length(pvt.inter_system_biases)) + length(pvt.inter_frequency_biases) -
+            length(pvt.applied_broadcast_inter_system_biases)
         # Range and range-rate residuals side by side: the rate column is the Doppler-domain
         # counterpart, so a satellite consistent in range but not in rate (a cycle slip, or a
         # replica the loop is dragging) shows up as a rate RMS out of scale with the range one.
-        residuals = [ustrip(m, info.residual) for info in values(pvt.sats)]
-        rate_residuals = [ustrip(m/s, info.rate_residual) for info in values(pvt.sats)]
+        observations = values(pvt.observations)
+        residuals = [ustrip(m, info.residual) for info in observations]
+        rate_residuals = [ustrip(m/s, info.rate_residual) for info in observations]
         # Table rows (label, RMS, rate RMS, count): overall first, then one per signal.
         rows = Tuple{String,Float64,Float64,Int}[
             ("overall", _rms(residuals), _rms(rate_residuals), n),
@@ -422,18 +418,20 @@ function pvt_details_lines(pvt)
         # Drawn as children of the `overall` row above, so the table reads as one figure and
         # its breakdown — the per-signal counts sum to the overall `n` — rather than as a
         # column of unrelated numbers where `overall` is just the widest label.
-        sigs = unique(first(key) for key in keys(pvt.sats))
+        sigs = unique(first(key) for key in keys(pvt.observations))
         for (i, sig) in enumerate(sigs)
-            sig_keys = [key for key in keys(pvt.sats) if first(key) == sig]
-            # Label each per-signal row by its band abbreviation (e.g. `GalileoE1C_BOC11`
-            # → "E1"), falling back to the raw id for an unlisted signal.
+            sig_keys = [key for key in keys(pvt.observations) if first(key) == sig]
+            # Label each per-signal row by its band abbreviation (e.g. `GalileoE1C` → "E1"),
+            # falling back to the raw id for an unlisted signal.
             push!(
                 rows,
                 (
                     (i == lastindex(sigs) ? "└ " : "├ ") *
                     get(BAND_ABBREVIATIONS, sig, string(sig)),
-                    _rms([ustrip(m, pvt.sats[key].residual) for key in sig_keys]),
-                    _rms([ustrip(m/s, pvt.sats[key].rate_residual) for key in sig_keys]),
+                    _rms([ustrip(m, pvt.observations[key].residual) for key in sig_keys]),
+                    _rms([
+                        ustrip(m/s, pvt.observations[key].rate_residual) for key in sig_keys
+                    ]),
                     length(sig_keys),
                 ),
             )

@@ -64,20 +64,31 @@ const STAGE_LABEL = "$(uconvert(u"s", N_1S * CHUNK / SAMPLING_FREQ)) signal"
 # `acquire!` cost, so it goes in the acquisition benchmark's label. Derived from
 # the signal's code length / chip rate rather than hard-coded.
 const COHERENT_INTEGRATION =
-    uconvert(u"ms", ACQ_CODE_CYCLES * get_code_length(SIGNAL) / get_code_frequency(SIGNAL))
+    uconvert(u"ms", ACQ_CODE_CYCLES * get_code_length(SIGNAL) / _chip_rate(SIGNAL))
 
-const DC = Tracking.CPUThreadedDownconvertAndCorrelator()
+# Tracking 12 builds every backend with a `threaded` keyword and the integer one with
+# its full-scale by keyword; earlier revisions have a threaded type of each.
+const _IS_TRACKING_12 = isdefined(Tracking, :BandSamples)
+
+const DC =
+    _IS_TRACKING_12 ? Tracking.CPUDownconvertAndCorrelator(; threaded = true) :
+    Tracking.CPUThreadedDownconvertAndCorrelator()
 
 # Fast integer backend for the `Complex{Int16}` benchmark variants, passed
 # explicitly (unlike `receive`, `process` doesn't auto-select). `max_sample_amplitude = 2^7`
 # matches the 8-bit ION source recentred on 128. Available on both revisions, so the
 # Int16 rows compare like-for-like across base/head and the float-vs-Int16 gap within a
 # column is the integer-backend speedup.
-const DC_INT16 = Tracking.Int16ThreadedDownconvertAndCorrelator(2^7)
+const DC_INT16 =
+    _IS_TRACKING_12 ?
+    Tracking.Int16DownconvertAndCorrelator(; max_sample_amplitude = 2^7, threaded = true) :
+    Tracking.Int16ThreadedDownconvertAndCorrelator(2^7)
 
 # Single-threaded integer backend, for the non-threaded `receive` variant (see the
 # receive benchmark below). Same `max_sample_amplitude = 2^7` as `DC_INT16`.
-const DC_INT16_NOTHREAD = Tracking.Int16DownconvertAndCorrelator(2^7)
+const DC_INT16_NOTHREAD =
+    _IS_TRACKING_12 ? Tracking.Int16DownconvertAndCorrelator(; max_sample_amplitude = 2^7) :
+    Tracking.Int16DownconvertAndCorrelator(2^7)
 
 # The PVT year keyword is `pvt_approximate_year` up to 6.x and `approximate_year` from 7.0,
 # so it is read off `process` itself, and `benchpkg --bench-on=head` compares the head with
@@ -94,6 +105,12 @@ const _ACQUISITION_INTERVAL_KEYWORD =
     :acquisition_interval : :acquire_every
 _acquisition_interval_keyword(interval) =
     NamedTuple{(_ACQUISITION_INTERVAL_KEYWORD,)}((interval,))
+
+# GNSSSignals 5 calls the nominal chip rate `get_chip_rate`, 4 `get_code_frequency`.
+const _IS_GNSSSIGNALS_5 = isdefined(GNSSSignals, :get_chip_rate)
+_chip_rate(signal) =
+    _IS_GNSSSIGNALS_5 ? GNSSSignals.get_chip_rate(signal) :
+    GNSSSignals.get_code_frequency(signal)
 
 _process(rs, acq_plans, meas, dc; acquisition_interval, kwargs...) =
     process(
@@ -113,7 +130,7 @@ _process(rs, acq_plans, meas, dc; acquisition_interval, kwargs...) =
 function make_receiver_and_plan(::Type{T}) where {T}
     nacq = round(
         Int,
-        get_code_length(SIGNAL) * upreferred(SAMPLING_FREQ / get_code_frequency(SIGNAL)) *
+        get_code_length(SIGNAL) * upreferred(SAMPLING_FREQ / _chip_rate(SIGNAL)) *
         ACQ_CODE_CYCLES,
     )
     rs = ReceiverState(T, SIGNAL; num_ants = NumAnts(1), num_samples_for_acquisition = nacq)
@@ -279,7 +296,7 @@ end
 #
 # Two correlator variants:
 #   • threaded     — `dc = nothing` lets `receive` auto-select the integer backend,
-#                    i.e. the multi-threaded `Int16ThreadedDownconvertAndCorrelator`.
+#                    i.e. the threaded `Int16DownconvertAndCorrelator`.
 #   • non-threaded — pass the single-threaded `Int16DownconvertAndCorrelator`.
 # `receive` runs its per-chunk loop inside a `Threads.@spawn` task; nesting the
 # threaded correlator's fan-out inside that task causes thread-pool contention that

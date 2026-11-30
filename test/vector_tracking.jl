@@ -1,49 +1,44 @@
 # Note: this file is included from runtests.jl which provides all `using` statements.
 #
-# Vector tracking itself — the navigation engine, its filter and its satellite lifecycle —
-# is TrackingLoops' `VectorPLLAndDLL` and tested there. What is tested here is the
-# receiver's side of it: which estimator a receiver state is built with and how it is
-# configured, and how the receiver reads the estimator's reports into its own satellite
+# Vector tracking itself — the navigation processor, its filter and its satellite lifecycle
+# — is TrackingLoops' `VectorTrackingLoop` and tested there. What is tested here is the
+# receiver's side of it: which tracking loop a receiver state is built with and how it is
+# configured, and how the receiver reads the vector loop's reports into its own satellite
 # states, its PVT solution and its payload. The end-to-end run is in
 # `ion_rtlsdr_integration.jl`.
 
 # A stand-in for TrackingLoops' `SatelliteReport`: the receiver reads only these fields.
 fake_report(;
-    tracked = true,
-    in_vector_loop = true,
+    vector_controlled = true,
     release_reason = TrackingLoops.VT_NOT_RELEASED,
-    decoder = nothing,
-) = (; tracked, in_vector_loop, release_reason, decoder)
+    release_update_index = 0,
+) = (; vector_controlled, release_reason, release_update_index)
 
 @testset "Mixed sampling/IF units normalise to Hz for the tracking pass" begin
-    # `process` builds `Tracking.BandMeasurement(m, sampling_freq, interm_freq)`. When the two
+    # `process` builds `BandSamples(m, sampling_freq; intermediate_frequency)`. When the two
     # carry different units — a MHz sampling frequency and an Hz IF, as in a real front end —
     # Unitful's `promote` collapses both to the SI base `s^-1`, which the `Hz`-typed loop
     # states reject. `process` guards this by normalising both to `Hz`; document the trap and
     # the fix here.
     m = zeros(Complex{Int16}, 8, 1)
-    raw = Tracking.BandMeasurement(m, 2.048u"MHz", 0.0u"Hz")
-    @test Unitful.unit(Tracking.get_sampling_frequency(raw)) == u"s^-1"        # the trap
-    fixed = Tracking.BandMeasurement(m, uconvert(u"Hz", 2.048u"MHz"), uconvert(u"Hz", 0.0u"Hz"))
-    @test Unitful.unit(Tracking.get_sampling_frequency(fixed)) == u"Hz"        # the normalisation
+    raw = BandSamples(m, 2.048u"MHz"; intermediate_frequency = 0.0u"Hz")
+    @test Unitful.unit(raw.sampling_frequency) == u"s^-1"        # the trap
+    fixed = BandSamples(
+        m,
+        uconvert(u"Hz", 2.048u"MHz");
+        intermediate_frequency = uconvert(u"Hz", 0.0u"Hz"),
+    )
+    @test Unitful.unit(fixed.sampling_frequency) == u"Hz"        # the normalisation
 end
 
-@testset "Doppler estimator selection and receiver-state wiring" begin
-    # The tracking-loop estimator follows from the mode alone.
-    @test GNSSReceiver.doppler_estimator_for(false, (GPSL1CA(),)) isa ConventionalPLLAndDLL
-    @test GNSSReceiver.doppler_estimator_for(true, (GPSL1CA(),)) isa VectorPLLAndDLL
-    @test GNSSReceiver.doppler_estimator_for(
-        GNSSReceiver.NavigationFilterConfig(),
+@testset "Tracking loop selection and receiver-state wiring" begin
+    # The tracking loop follows from the mode alone.
+    @test GNSSReceiver.tracking_loop_for(false, (GPSL1CA(),)) isa ScalarTrackingLoop
+    @test GNSSReceiver.tracking_loop_for(true, (GPSL1CA(),)) isa VectorTrackingLoop
+    @test GNSSReceiver.tracking_loop_for(
+        GNSSReceiver.NavFilterConfig(),
         (GPSL1CA(),),
-    ) isa VectorPLLAndDLL
-
-    # The vector estimator hands a fresh satellite to the scalar loop it wraps, so the
-    # acquisition pull-in range is that loop's.
-    @test GNSSReceiver.carrier_doppler_pull_in_range(VectorPLLAndDLL(GPSL1CA()), GPSL1CA()) ==
-          GNSSReceiver.carrier_doppler_pull_in_range(
-        ConventionalAssistedPLLAndDLL(),
-        GPSL1CA(),
-    )
+    ) isa VectorTrackingLoop
 
     receiver_state = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -51,12 +46,12 @@ end
         num_samples_for_acquisition = 20000,
         vector_tracking = true,
     )
-    estimator = receiver_state.track_state.doppler_estimator
-    @test estimator isa VectorPLLAndDLL
-    # Nothing has run yet: no navigation cycle, and the filter is not seeded.
-    @test receiver_state.navigation_cycle == 0
-    @test TrackingLoops.navigation_cycle(estimator) == 0
-    @test !TrackingLoops.navigation_status(estimator).running
+    tracking_loop = get_tracking_loop(receiver_state.track_state)
+    @test tracking_loop isa VectorTrackingLoop
+    # Nothing has run yet: no navigation update, and the filter is not seeded.
+    @test receiver_state.navigation_update_index == 0
+    @test get_navigation_update_index(tracking_loop) == 0
+    @test !get_navigation_status(tracking_loop).vector_tracking_active
 
     scalar_state = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -64,17 +59,19 @@ end
         num_samples_for_acquisition = 20000,
         vector_tracking = false,
     )
-    @test scalar_state.track_state.doppler_estimator isa ConventionalPLLAndDLL
-    @test isnothing(TrackingLoops.navigation_cycle(scalar_state.track_state.doppler_estimator))
+    @test get_tracking_loop(scalar_state.track_state) isa ScalarTrackingLoop
+    @test isnothing(
+        get_navigation_update_index(get_tracking_loop(scalar_state.track_state)),
+    )
 
-    # A `NavigationFilterConfig` in place of `true` both enables the filter and configures
-    # it, and the navigation keywords configure the estimator's cycle: the vector engine
-    # runs the navigation itself, so it takes them at construction.
-    config = NavigationFilterConfig(;
+    # A `NavFilterConfig` in place of `true` both enables the filter and configures
+    # it, and the navigation keywords configure the vector loop's updates: it runs the
+    # navigation itself, so it takes them at construction.
+    config = NavFilterConfig(;
         h0 = 1.3e-22,
         hm2 = 2e-22,
         acceleration_noise_std = 1.0u"m/s^2",
-        insufficient_meas_timeout = 25.0u"s",
+        measurement_deficit_timeout = 25.0u"s",
     )
     configured_state = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -85,14 +82,14 @@ end
         approximate_year = 2017,
         enable_ionospheric_correction = false,
     )
-    navigation = configured_state.track_state.doppler_estimator.navigation
-    @test configured_state.track_state.doppler_estimator isa VectorPLLAndDLL
-    @test navigation.filter_config === config
-    @test navigation.vt_update_interval == 0.2u"s"
+    configured_loop = get_tracking_loop(configured_state.track_state)
+    @test configured_loop isa VectorTrackingLoop
+    @test TrackingLoops.get_nav_filter_config(configured_loop) === config
+    @test TrackingLoops.get_navigation_update_interval(configured_loop) == 0.2u"s"
     # The vector loop's lock threshold is the receiver's code-lock threshold: the per-signal
     # default unless the state is given one.
-    @test navigation.lock_cn0_threshold_dbhz ==
-          ustrip(GNSSReceiver.get_default_code_lock_cn0_threshold(GPSL1CA()))
+    @test TrackingLoops.get_min_tracking_cn0(configured_loop) ==
+          GNSSReceiver.get_default_code_lock_cn0_threshold(GPSL1CA())
     lowered_state = GNSSReceiver.ReceiverState(
         ComplexF64,
         GPSL1CA();
@@ -100,30 +97,32 @@ end
         vector_tracking = true,
         code_lock_cn0_threshold = 25.0u"dBHz",
     )
-    @test lowered_state.track_state.doppler_estimator.navigation.lock_cn0_threshold_dbhz == 25.0
+    @test TrackingLoops.get_min_tracking_cn0(
+        get_tracking_loop(lowered_state.track_state),
+    ) == 25.0u"dBHz"
     # The state keeps the same threshold for the code lock detectors `process` builds.
     @test lowered_state.code_lock_cn0_threshold == 25.0u"dBHz"
     # The scalar loop each satellite runs until the filter takes it over is the receiver's
     # scalar loop.
-    @test configured_state.track_state.doppler_estimator.inner ==
-          GNSSReceiver.SCALAR_DOPPLER_ESTIMATOR
+    @test TrackingLoops.get_scalar_loop(configured_loop) ==
+          GNSSReceiver.SCALAR_TRACKING_LOOP
 
-    # Multi-constellation vector tracking: one estimator over both ranging signals.
+    # Multi-constellation vector tracking: one vector loop over both ranging signals.
     multi_state = GNSSReceiver.ReceiverState(
         ComplexF64,
         (GPSL1CA(), GalileoE1B());
         num_samples_for_acquisition = 20000,
         vector_tracking = true,
     )
-    multi_estimator = multi_state.track_state.doppler_estimator
-    @test multi_estimator isa VectorPLLAndDLL
-    @test isnothing(TrackingLoops.satellite_report(multi_estimator, GPSL1CA(), 1))
-    @test isnothing(TrackingLoops.satellite_report(multi_estimator, GalileoE1B(), 1))
+    multi_loop = get_tracking_loop(multi_state.track_state)
+    @test multi_loop isa VectorTrackingLoop
+    @test isnothing(get_satellite_report(multi_loop, GPSL1CA(), 1))
+    @test isnothing(get_satellite_report(multi_loop, GalileoE1B(), 1))
 end
 
 @testset "Vector tracking ranges on a combined signal's pilot and decodes its data" begin
-    # A `CombinedSignal` is handed to the vector estimator as `pilot => data`: the
-    # satellite ranges on the pilot that drives its loops, and the engine decodes the data
+    # A `CombinedSignal` is handed to the vector loop as `pilot => data`: the satellite
+    # ranges on the pilot that drives its loops, and the vector loop decodes the data
     # component.
     combined = CombinedSignal(GalileoE1C(), GalileoE1B())
     # GNSSSignals' signal instances define no `==`, so compare their types.
@@ -142,25 +141,20 @@ end
         num_samples_for_acquisition = 100,
         vector_tracking = true,
     )
-    estimator = receiver_state.track_state.doppler_estimator
-    @test estimator isa VectorPLLAndDLL
+    tracking_loop = get_tracking_loop(receiver_state.track_state)
+    @test tracking_loop isa VectorTrackingLoop
 
-    # Seed one satellite and step it on noise. The estimator registers the satellite on
-    # its first records and reports it under the pilot, with the *data* component's
-    # decoder, which the receiver takes over into a satellite state typed for that
-    # decoder; a decoder of the wrong type could not be stored back.
+    # Seed one satellite and step it on noise. The vector loop registers the satellite on
+    # its first records and reports it under the pilot, lending the *data* component's
+    # decoder, which the receiver borrows into a satellite state typed for that decoder; a
+    # decoder of the wrong type could not be stored back.
     prn = 11
-    track_state = merge_sats(
-        receiver_state.track_state,
-        key,
-        [GNSSReceiver.create_tracked_sat(
-            GNSSReceiver.tracking_signals(signal),
-            prn,
-            0.0,
-            0.0u"Hz",
-            NumAnts(1),
-            estimator,
-        )],
+    track_state = add_satellite(
+        receiver_state.track_state;
+        prn,
+        group_key = key,
+        code_phase = 0.0,
+        carrier_doppler = 0.0u"Hz",
     )
     state = ReceiverState(
         track_state,
@@ -169,7 +163,7 @@ end
         # Acquisition just ran, so no scan is due during these chunks.
         map(_ -> 0.0u"s", receiver_state.last_time_acquisition_ran),
         receiver_state.pvt,
-        receiver_state.navigation_cycle,
+        receiver_state.navigation_update_index,
         receiver_state.runtime,
         receiver_state.last_time_pvt_ran,
         receiver_state.code_lock_cn0_threshold,
@@ -188,73 +182,80 @@ end
             acquisition_interval = 1000u"s",
         )
     end
-    report = TrackingLoops.satellite_report(estimator, GalileoE1C(), prn)
-    @test !isnothing(report)
-    @test report.decoder isa GNSSReceiver.decoder_state_type(signal)
-    # Reports are keyed by the driver: there is none under the data component.
-    @test isnothing(TrackingLoops.satellite_report(estimator, GalileoE1B(), prn))
+    @test !isnothing(get_satellite_report(tracking_loop, GalileoE1C(), prn))
+    decoder = get_decoder(tracking_loop, GalileoE1C(), prn)
+    @test decoder isa GNSSReceiver.decoder_state_type(signal)
+    # Reports and decoders are keyed by the driver: there is none under the data component.
+    @test isnothing(get_satellite_report(tracking_loop, GalileoE1B(), prn))
+    @test isnothing(get_decoder(tracking_loop, GalileoE1B(), prn))
     # Still within its lock detectors' warm-up, so in lock and updated every chunk.
     @test GNSSReceiver.is_in_lock(state.receiver_sat_states[key][prn])
-    @test state.receiver_sat_states[key][prn].decoder === report.decoder
+    @test state.receiver_sat_states[key][prn].decoder === decoder
 end
 
-@testset "Reading the vector estimator's satellite reports" begin
-    # A scalar estimator reports `nothing` for every satellite: never a member, never
+@testset "Reading the vector loop's satellite reports" begin
+    # A scalar tracking loop reports `nothing` for every satellite: never a member, never
     # released.
     @test !GNSSReceiver.is_vector_loop_member(nothing)
-    @test !GNSSReceiver.is_released_for_cause(nothing)
+    @test !GNSSReceiver.is_released_for_cause(nothing, 0)
 
-    # Membership is the latest cycle's decision, for a satellite still stepped.
+    # Membership is the latest update's decision.
     @test GNSSReceiver.is_vector_loop_member(fake_report())
-    @test !GNSSReceiver.is_vector_loop_member(fake_report(; in_vector_loop = false))
-    @test !GNSSReceiver.is_vector_loop_member(fake_report(; tracked = false))
+    @test !GNSSReceiver.is_vector_loop_member(fake_report(; vector_controlled = false))
 
     # Released for cause — ineligible or below the horizon — is forced out of lock; a
     # fallback hands the satellite back to its scalar loop and keeps it.
-    released(reason) = GNSSReceiver.is_released_for_cause(
-        fake_report(; in_vector_loop = false, release_reason = reason),
+    released(reason; last_navigation_update_index = 2) = GNSSReceiver.is_released_for_cause(
+        fake_report(;
+            vector_controlled = false,
+            release_reason = reason,
+            release_update_index = 3,
+        ),
+        last_navigation_update_index,
     )
     @test released(TrackingLoops.VT_INELIGIBLE)
     @test released(TrackingLoops.VT_BELOW_HORIZON)
     @test !released(TrackingLoops.VT_FALLBACK)
     @test !released(TrackingLoops.VT_NOT_RELEASED)
+    # The report keeps the latest release through later updates, so it is acted on once:
+    # in the chunk whose updates made it, however many ran in it.
+    @test released(TrackingLoops.VT_INELIGIBLE; last_navigation_update_index = 0)
+    @test !released(TrackingLoops.VT_INELIGIBLE; last_navigation_update_index = 3)
+    @test !released(TrackingLoops.VT_INELIGIBLE; last_navigation_update_index = 5)
 
-    # The vector estimator decodes every satellite it steps, so the receiver takes its
-    # decoder over; a satellite it has no record of yet keeps the receiver's.
+    # The vector loop decodes every satellite it steps, so the receiver borrows its decoder
+    # (see "Vector tracking ranges on a combined signal's pilot and decodes its data"); a
+    # satellite it has no slot for yet keeps the receiver's.
     signal = GPSL1CA()
     own_decoder = GNSSDecoderState(signal, 3)
-    engine_decoder = GNSSDecoderState(signal, 3)
-    estimator = VectorPLLAndDLL(signal)
+    vector_state = GNSSReceiver.ReceiverState(
+        ComplexF64,
+        signal;
+        num_samples_for_acquisition = 20000,
+        vector_tracking = true,
+    )
     @test GNSSReceiver.updated_decoder(
-        estimator,
-        fake_report(; decoder = engine_decoder),
+        get_tracking_loop(vector_state.track_state),
         own_decoder,
-        nothing,
-        signal,
-        3,
-    ) === engine_decoder
-    @test GNSSReceiver.updated_decoder(
-        estimator,
-        nothing,
-        own_decoder,
-        nothing,
+        vector_state.track_state,
         signal,
         3,
     ) === own_decoder
 end
 
-@testset "Re-acquiring a satellite leaves the vector estimator's decoders alone" begin
-    # Under vector tracking the receiver's decoder of a satellite is the one the estimator
-    # reported, and the estimator reuses a freed slot's containers for the next satellite
-    # that registers on it (`_rebind_decoder`). Satellite 5 dropped out and its slot went
-    # to satellite 7, so the decoder still held for 5 shares its soft-symbol buffer with
-    # 7's live one: re-acquiring 5 must not reset that decoder in place.
+@testset "Re-acquiring a satellite leaves the vector loop's decoders alone" begin
+    # Under vector tracking the receiver's decoder of a satellite is the one the vector loop
+    # lent it, and the vector loop reuses a freed slot's containers for the next satellite
+    # that registers on it (`reset_decoder_state!(decoder, prn)`, which keeps the buffers).
+    # Satellite 5 dropped out and its slot went to satellite 7, so the decoder still held
+    # for 5 shares its soft-symbol buffer with 7's live one: re-acquiring 5 must not reset
+    # that decoder in place.
     signal = GPSL1CA()
     key = GNSSReceiver.signal_group_key(signal)
     dropped_prn, new_prn = 5, 7
     dropped_decoder = GNSSDecoderState(signal, dropped_prn)
     live_decoder = decode!(
-        TrackingLoops._rebind_decoder(dropped_decoder, new_prn),
+        reset_decoder_state!(dropped_decoder, new_prn),
         ones(100),
         100,
     )
@@ -275,22 +276,16 @@ end
             false,
         )],
     )
-    acq = Acquisition.AcquisitionResults(
+    acq = Acquisition.AcquisitionResults(;
         signal,
-        dropped_prn,
-        5e6u"Hz",
-        100.0u"Hz",
-        10.0,
-        nothing,
-        45.0,
-        1.0,
-        1000.0,
-        1,
-        nothing,
-        (-5000.0:1000.0:5000.0)u"Hz",
-        1,
-        5000,
-        1,
+        prn = dropped_prn,
+        sampling_frequency = 5e6u"Hz",
+        carrier_doppler = 100.0u"Hz",
+        code_phase = 10.0,
+        cn0 = 45.0u"dBHz",
+        noise_power = 1.0,
+        peak_to_noise_ratio = 1000.0,
+        doppler_bins = (-5000.0:1000.0:5000.0)u"Hz",
     )
     @test GNSSReceiver.is_detected(acq; pfa = 1e-4)
 
@@ -307,7 +302,6 @@ end
         vector_state.track_state,
         receiver_sat_states,
         signal,
-        NumAnts(1),
     )
     @test acquired == [dropped_prn]
     @test collect(live_decoder.cache.soft_buffer) == buffered
@@ -330,7 +324,6 @@ end
         scalar_state.track_state,
         receiver_sat_states,
         signal,
-        NumAnts(1),
     )
     @test scalar_sat_states[dropped_prn].decoder.cache === dropped_decoder.cache
     @test isempty(dropped_decoder.cache.soft_buffer)
@@ -346,17 +339,12 @@ end
         num_samples_for_acquisition = 20000,
         vector_tracking = true,
     )
-    track_state = merge_sats(
-        receiver_state.track_state,
-        key,
-        [GNSSReceiver.create_tracked_sat(
-            GNSSReceiver.tracking_signals(signal),
-            prn,
-            0.0,
-            20.0u"Hz",
-            NumAnts(1),
-            receiver_state.track_state.doppler_estimator,
-        )],
+    track_state = add_satellite(
+        receiver_state.track_state;
+        prn,
+        group_key = key,
+        code_phase = 0.0,
+        carrier_doppler = 20.0u"Hz",
     )
 
     # A member out of code lock is neither reacquired nor removed.
@@ -373,13 +361,13 @@ end
     @test !GNSSReceiver.is_in_lock(out_of_lock_member)
     @test !GNSSReceiver.should_reacquire(out_of_lock_member)
     member_states = (; key => Dictionary([prn], [out_of_lock_member]))
-    @test length(get_sat_states(
+    @test length(get_tracked_sats(
         GNSSReceiver.remove_lost_satellites(member_states, track_state),
     )) == 1
     # The same satellite out of the loop is removed.
     non_member_states =
         (; key => Dictionary([prn], [@set out_of_lock_member.vector_controlled = false]))
-    @test isempty(get_sat_states(
+    @test isempty(get_tracked_sats(
         GNSSReceiver.remove_lost_satellites(non_member_states, track_state),
     ))
 
@@ -404,7 +392,7 @@ end
     @test !GNSSReceiver.is_in_lock(forced.carrier_lock_detector)
 end
 
-@testset "The receiver copies the vector estimator's solution once per cycle" begin
+@testset "The receiver copies the vector loop's solution once per update" begin
     signal = GPSL1CA()
     receiver_state = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -412,12 +400,11 @@ end
         num_samples_for_acquisition = 20000,
         vector_tracking = true,
     )
-    estimator = receiver_state.track_state.doppler_estimator
+    tracking_loop = get_tracking_loop(receiver_state.track_state)
     previous = PVTSolution()
-    navigate(new_cycle) = GNSSReceiver.update_navigation(
-        estimator,
-        new_cycle,
-        (signal,),
+    navigate(new_update) = GNSSReceiver.update_navigation(
+        tracking_loop,
+        new_update,
         receiver_state.track_state,
         receiver_state.receiver_sat_states,
         previous,
@@ -425,20 +412,20 @@ end
         2.9u"s",
     )
 
-    # No cycle ran in the chunk: the previous solution and its time carry forward.
+    # No update ran in the chunk: the previous solution and its time carry forward.
     pvt, last_time_pvt_ran = navigate(false)
     @test pvt === previous
     @test last_time_pvt_ran == 2.9u"s"
 
-    # A cycle ran: the estimator's solution, as an independent copy — the estimator
-    # reuses its containers in the next cycle, while the receiver emits this one.
+    # An update ran: the vector loop's solution, as an independent copy — the vector loop
+    # reuses its containers in the next update, while the receiver emits this one.
     pvt, last_time_pvt_ran = navigate(true)
-    solution = TrackingLoops.navigation_solution(estimator)
+    solution = get_navigation_solution(tracking_loop)
     @test last_time_pvt_ran == 3.0u"s"
     @test pvt !== solution
     @test pvt.position == solution.position
-    @test pvt.sats == solution.sats
-    @test pvt.sats !== solution.sats
+    @test pvt.observations == solution.observations
+    @test pvt.observations !== solution.observations
     @test pvt.inter_system_biases !== solution.inter_system_biases
     @test pvt.inter_frequency_biases !== solution.inter_frequency_biases
 end
@@ -459,14 +446,14 @@ end
     )
     status = GNSSReceiver.vt_status_of_interest(vt_state)
     @test status isa GNSSReceiver.VTStatus
-    @test !status.running
+    @test !status.vector_tracking_active
     @test isempty(status.vector_tracking_members)
     # Not running: the filter has no uncertainty to report.
     @test isnan(status.position_std)
-    @test isnan(status.clock_std)
-    # The per-member report is a copy, not the estimator's own container.
+    @test isnan(status.clock_bias_std)
+    # The per-member report is a copy, not the vector loop's own container.
     @test status.vector_tracking_members !==
-          TrackingLoops.vector_loop_members(vt_state.track_state.doppler_estimator)
+          get_vector_tracking_members(get_tracking_loop(vt_state.track_state))
 end
 
 @testset "set_out_of_lock lock detectors" begin

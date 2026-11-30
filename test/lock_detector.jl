@@ -129,7 +129,7 @@ end
     # measured residual code phase after 200 ms of clean evidence is 0.16-0.20 chip (47-59 m
     # of pseudorange error) at 34 to 38 dBHz, versus 0.02-0.11 chip (6-32 m) after 600 ms.
     dwell = GNSSReceiver.LockDwell(;
-        reference_integration_time = GNSSReceiver.primary_code_period(GPSL1CA()),
+        reference_integration_time = get_code_period(GPSL1CA()),
     )
     @test dwell.ranging_confirm_time_threshold > dwell.confirm_time_threshold
     @test dwell.ranging_confirm_time_threshold >= 0.5u"s"   # ≥ half a DLL time constant
@@ -214,7 +214,7 @@ end
     # A healthy satellite still latches on the evidence, well before the timer: the documented
     # GPS L1 C/A behaviour (80 code periods of warm-up plus 600 of clean evidence) is unchanged.
     healthy = GNSSReceiver.LockDwell(;
-        reference_integration_time = GNSSReceiver.primary_code_period(GPSL1CA()),
+        reference_integration_time = get_code_period(GPSL1CA()),
     )
     ready_at = nothing
     for _ = 1:1000
@@ -349,7 +349,7 @@ end
     # with the 80-code-period warm-up and the 200-code-period confirm run, GPS L1C-D's evidence
     # path fires at 2.8 s at the earliest, so its 2 s default backstop is lifted to that.
     l1c_dwell = GNSSReceiver.LockDwell(;
-        reference_integration_time = GNSSReceiver.primary_code_period(GPSL1C_D()),
+        reference_integration_time = get_code_period(GPSL1C_D()),
     )
     @test l1c_dwell.ranging_pull_in_time_threshold ≈ 2.8u"s"
     @test l1c_dwell.ranging_pull_in_time_threshold ≈
@@ -542,7 +542,7 @@ end
 
     # On GPS L1 C/A the defaults reproduce the historical absolute timings exactly, so the
     # signal the receiver was tuned against sees no change at all.
-    l1ca = GNSSReceiver.primary_code_period(GPSL1CA())
+    l1ca = get_code_period(GPSL1CA())
     @test GNSSReceiver.CodeLockDetector(;
         reference_integration_time = l1ca,
     ).dwell.out_of_lock_time_threshold ≈ 200u"ms"
@@ -677,8 +677,8 @@ end
         cn0_threshold = 30u"dBHz",
         reference_integration_time = REFERENCE_T,
     )
-    # The test is on `CN0 · T`, so an N-block record clears the detector at
-    # 10·log10(N) dB less CN0 — 3.01 dB at the two-block records flown on sky.
+    # The test is on `CN0 · T`, so an N-period record clears the detector at
+    # 10·log10(N) dB less CN0 — 3.01 dB at the two-period records flown on sky.
     below = 30u"dBHz" - 2u"dB"
     @test GNSSReceiver.is_below_cn0_threshold(detector, below, REFERENCE_T)
     @test !GNSSReceiver.is_below_cn0_threshold(detector, below, 2 * REFERENCE_T)
@@ -687,11 +687,11 @@ end
     # boundary rather than on it: the exact boundary lands one ulp low through the dB
     # round trip (250.0 Hz · 4 ms == 0.9999999999999998).
     boundary = 30u"dBHz" - 10 * log10(4) * u"dB"
-    four_blocks = 4 * REFERENCE_T
-    @test !GNSSReceiver.is_below_cn0_threshold(detector, boundary + 0.01u"dB", four_blocks)
-    @test GNSSReceiver.is_below_cn0_threshold(detector, boundary - 0.01u"dB", four_blocks)
+    four_periods = 4 * REFERENCE_T
+    @test !GNSSReceiver.is_below_cn0_threshold(detector, boundary + 0.01u"dB", four_periods)
+    @test GNSSReceiver.is_below_cn0_threshold(detector, boundary - 0.01u"dB", four_periods)
 
-    # Tracking reports the integration time in `Hz^-1` (code blocks · chips / chip rate),
+    # Tracking reports the integration time in `Hz^-1` (code periods · chips / chip rate),
     # which must compare the same as the equivalent `s`.
     in_inverse_hz = uconvert(u"Hz^-1", REFERENCE_T)
     @test GNSSReceiver.is_below_cn0_threshold(detector, below, in_inverse_hz)
@@ -744,7 +744,7 @@ end
     # Replayed here on a 10 ms code, where that absolute 200 ms dwell is only 20 code
     # periods: a satellite 4 dB under threshold for 1 s is dropped by it and held by the
     # 200-code-period dwell, which is 2 s here.
-    code_period = GNSSReceiver.primary_code_period(GPSL1C_D())
+    code_period = get_code_period(GPSL1C_D())
     @test code_period ≈ 10u"ms"
     transient_cn0 = 26u"dBHz"
     recovered_cn0 = 40u"dBHz"
@@ -795,25 +795,21 @@ end
 @testset "ReceiverSatState anchors the threshold to the ranging signal's code period" begin
     # The reference must come from the signal the detector actually runs on, not from a
     # hard-coded 1 ms: GPS L1 C/A's code period is 1 ms, Galileo E1B's is 4 ms.
-    @test GNSSReceiver.primary_code_period(GPSL1CA()) ≈ 1u"ms"
-    @test GNSSReceiver.primary_code_period(GalileoE1B()) ≈ 4u"ms"
-    # Also defined for a pilot, which has no bit rate to derive a bit period from.
-    @test GNSSReceiver.primary_code_period(GPSL5Q()) ≈ 1u"ms"
-
     state = GNSSReceiver.ReceiverSatState(GPSL1CA(), 1)
     @test state.code_lock_detector.reference_integration_time ==
-          GNSSReceiver.primary_code_period(GPSL1CA())
+          get_code_period(GPSL1CA())
     # Both detectors must be anchored, not just the code one.
     @test state.code_lock_detector.dwell.out_of_lock_time_threshold ≈ 200u"ms"
     @test state.carrier_lock_detector.dwell.out_of_lock_time_threshold ≈ 4u"s"
 
-    # Galileo E1B's 4 ms code period gives dwells 4× longer, the same number of its 4× longer
-    # records — the property whose absence made lock detection fail on the slower signals.
-    # Built from the code period directly rather than through
-    # `ReceiverSatState(GalileoE1B(), 1)`: that would construct a `GNSSDecoderState`, pulling in Galileo's FEC decoder (Aff3ct), whose
-    # binary does not load on Windows. The `ReceiverSatState` wiring is already covered by
-    # the GPS L1 C/A case above; what is E1B-specific here is only the code period.
-    e1b_period = GNSSReceiver.primary_code_period(GalileoE1B())
+    # Galileo E1B's 4 ms code period gives dwells 4× longer, the same number of its 4×
+    # longer records — the property whose absence made lock detection fail on the slower
+    # signals. Built from the code period directly rather than through
+    # `ReceiverSatState(GalileoE1B(), 1)`: that would construct a `GNSSDecoderState`,
+    # pulling in Galileo's FEC decoder (Aff3ct), whose binary does not load on Windows. The
+    # `ReceiverSatState` wiring is already covered by the GPS L1 C/A case above; what is
+    # E1B-specific here is only the code period.
+    e1b_period = get_code_period(GalileoE1B())
     @test GNSSReceiver.CodeLockDetector(;
         reference_integration_time = e1b_period,
     ).dwell.out_of_lock_time_threshold ≈ 800u"ms"
@@ -824,10 +820,10 @@ end
 
 # ---------------------------------------------------------------------------------------
 # Synthetic-signal tests. The testsets above feed the detector fabricated CN0 numbers; the
-# ones below drive it through Tracking's real CN0 estimators and the two accessors
-# `process` actually calls (`estimate_cn0` and `get_last_fully_integrated_integration_time`),
-# so the seam between Tracking's normalization and the detector's `CN0 · T` test is covered
-# rather than assumed.
+# ones below drive it through TrackingLoops' real CN0 estimators and the two numbers
+# `process` reads off a tracked signal (its `estimate_cn0` and
+# `get_last_coherent_integration_time`), so the seam between the estimators' normalization
+# and the detector's `CN0 · T` test is covered rather than assumed.
 #
 # Prompt model: a coherent prompt correlator output for a signal at carrier-to-noise density
 # ratio `cn0` integrated over `T` is a constant signal amplitude in complex Gaussian noise.
@@ -836,105 +832,101 @@ end
 # so both estimators reach the truth here; in a real loop the residual phase noise shrinks
 # the prompt and costs a fraction of a dB near threshold (see `CodeLockDetector`).
 #
-# Two estimators are exercised: Tracking's per-signal default (`NoiseRefCN0Estimator`, what
-# the receiver actually runs on), and the `MomentsCN0Estimator`, which infers its floor from
-# the prompts. Fed the identical prompt stream, so anything that holds for both is a
-# property of the detector rather than of one estimator's normalization. Passed as a
-# zero-argument factory because both buffer into a mutable array that must not be shared
-# between realizations.
+# Two estimators are exercised: Tracking's per-signal default
+# (`NoiseReferencedCN0Estimator`, what the receiver actually runs on), and the
+# `MomentsCN0Estimator`, which infers its floor from the prompts. Fed the identical prompt
+# stream, so anything that holds for both is a property of the detector rather than of one
+# estimator's normalization. Passed as a zero-argument factory because both buffer into a
+# mutable array that must not be shared between realizations.
 #
-# The two are fed through different `update` arities, and that difference is what Tracking 7
-# changes for this file: the moment ratio infers its noise floor from the prompt stream and
-# takes a bare prompt, while the noise reference divides by a *measured* density and needs
-# the record's `CN0UpdateContext` — that density and the record's own integration time. In
-# this model the noise is `randn(ComplexF64)`, i.e. unit power per record, so the density
-# that reproduces it is `N₀ = σ²·T = T`: `|P|²/N₀ - 1/T` then has expectation
-# `(CN0·T + 1)/T - 1/T = CN0`, the same truth the moment ratio recovers from `A²/σ²`.
+# Both are fed the record's `CN0UpdateContext`, as the tracking loop feeds them: the moment
+# ratio infers its noise floor from the prompt stream and ignores it, while the noise
+# reference divides by a *measured* density and reads that density and the record's own
+# integration time from it. In this model the noise is `randn(ComplexF64)`, i.e. unit power
+# per record, so the density that reproduces it is `N₀ = σ²·T = T`: `|P|²/N₀ - 1/T` then has
+# expectation `(CN0·T + 1)/T - 1/T = CN0`, the same truth the moment ratio recovers from
+# `A²/σ²`.
 # ---------------------------------------------------------------------------------------
 
 const NUM_PROMPTS = 100
 default_estimator() = TrackingLoops.default_cn0_estimator(GPSL1CA(), NUM_PROMPTS)
-moments_estimator() = MomentsCN0Estimator(NUM_PROMPTS)
+moments_estimator() = MomentsCN0Estimator(; num_averaged_integrations = NUM_PROMPTS)
 
-# Fold one record's prompt in. The moment ratio (like any estimator that reads the prompt
-# stream alone) takes the two-argument form; everything else gets the context the tracking
-# loop would have built for this record.
-fold_prompt(estimator::MomentsCN0Estimator, prompt, context) =
-    TrackingLoops.update(estimator, prompt)
-fold_prompt(estimator, prompt, context) = TrackingLoops.update(estimator, prompt, context)
-
-function synthetic_tracked_signal(
+# One record as `process` sees it: the estimator its prompts were folded into and the
+# record's integration time, which `process` reads off the tracked signal as
+# `estimate_cn0` and `get_last_coherent_integration_time`. The context is the one the
+# tracking loop builds for a record before bit sync (no bit grid).
+function synthetic_record(
     cn0,
-    num_code_blocks,
+    num_code_periods,
     seed;
     num_prompts = NUM_PROMPTS,
     make_estimator = moments_estimator,
 )
     signal = GPSL1CA()
-    base = TrackedSignal(signal; num_prompts_for_cn0_estimation = num_prompts)
-    integration_time = num_code_blocks * GNSSReceiver.primary_code_period(signal)
+    integration_time = num_code_periods * get_code_period(signal)
     amplitude = sqrt(ustrip(uconvert(NoUnits, Unitful.linear(cn0) * integration_time)))
     # Unit noise power per record ⇒ a measured density of `T` (see above). Only a
-    # noise-referenced estimator reads either field.
+    # noise-referenced estimator reads either.
     context = TrackingLoops.CN0UpdateContext(
         signal,
-        get_bit_buffer(base),
-        num_code_blocks;
-        noise_density = integration_time,
+        num_code_periods,
+        -1,
+        integration_time,
         integration_time,
     )
     rng = Random.Xoshiro(seed)
     estimator = make_estimator()
     for _ = 1:num_prompts
-        estimator = fold_prompt(estimator, amplitude + randn(rng, ComplexF64), context)
+        estimator =
+            TrackingLoops.update!(estimator, amplitude + randn(rng, ComplexF64), context)
     end
-    TrackedSignal(
-        base;
-        cn0_estimator = estimator,
-        last_fully_integrated_num_code_blocks = num_code_blocks,
-    )
+    (; estimator, integration_time)
 end
+record_cn0(record) = estimate_cn0(record.estimator, record.integration_time)
 
-# The decision `process` makes, read off a tracked signal exactly as `process` reads it.
-function synthetic_is_below(detector, tracked_signal)
-    GNSSReceiver.is_below_cn0_threshold(
-        detector,
-        estimate_cn0(tracked_signal),
-        get_last_fully_integrated_integration_time(tracked_signal),
-    )
-end
+# The same prompts read as a record of `num_code_periods` code periods.
+relabel(record, num_code_periods) = (;
+    record.estimator,
+    integration_time = num_code_periods * get_code_period(GPSL1CA()),
+)
+
+# The decision `process` makes, from the two numbers it reads off a tracked signal.
+synthetic_is_below(detector, record) = GNSSReceiver.is_below_cn0_threshold(
+    detector,
+    record_cn0(record),
+    record.integration_time,
+)
 
 synthetic_detector() = GNSSReceiver.CodeLockDetector(;
     cn0_threshold = 30u"dBHz",
-    reference_integration_time = GNSSReceiver.primary_code_period(GPSL1CA()),
+    reference_integration_time = get_code_period(GPSL1CA()),
 )
 
 # Fraction of independent noise realizations the detector would call in-lock. Both
 # estimators have several dB of spread at 100 prompts, so near-threshold behaviour is only
 # meaningful as a rate — no single realization proves anything.
-synthetic_hold_rate(detector, cn0, num_code_blocks; trials = 200, kwargs...) =
+synthetic_hold_rate(detector, cn0, num_code_periods; trials = 200, kwargs...) =
     count(
-        !synthetic_is_below(
-            detector,
-            synthetic_tracked_signal(cn0, num_code_blocks, s; kwargs...),
-        ) for s = 1:trials
+        !synthetic_is_below(detector, synthetic_record(cn0, num_code_periods, s; kwargs...))
+        for s = 1:trials
     ) / trials
 
 # Drive `update` over `seeds` at a fixed CN0 and record length, as `process` would.
 function synthetic_drive(
     detector,
     cn0,
-    num_code_blocks,
+    num_code_periods,
     seeds;
     signal_duration = 4u"ms",
     kwargs...,
 )
     for seed in seeds
-        tracked = synthetic_tracked_signal(cn0, num_code_blocks, seed; kwargs...)
+        record = synthetic_record(cn0, num_code_periods, seed; kwargs...)
         detector = GNSSReceiver.update(
             detector,
-            estimate_cn0(tracked),
-            get_last_fully_integrated_integration_time(tracked),
+            record_cn0(record),
+            record.integration_time,
             signal_duration,
         )
     end
@@ -942,108 +934,101 @@ function synthetic_drive(
 end
 
 @testset "Detector statistic is immune to Tracking's CN0 normalization (moments)" begin
-    # One prompt buffer, presented as an N-block record for several N. The moment ratio
+    # One prompt buffer, presented as an N-period record for several N. The moment ratio
     # divides by the record's integration time when the estimate is *read*, so it reports
     # 10·log10(N) dB lower — but the detector multiplies the same time back in, so its
-    # statistic, and therefore its decision, must be bit-identical. This is what makes the
-    # threshold independent of how Tracking chooses to normalize. Tracking's default
+    # statistic must be the same up to rounding, and its decision identical. This is what
+    # makes the threshold independent of how the estimator chooses to normalize. The default
     # divides per record instead, which the testset below covers.
+    #
+    # At 40 dBHz, clear of the moment ratio's floor (which reads no signal, `-Inf dBHz`,
+    # from a window whose moments leave none), so every estimate here is finite.
     make_estimator = moments_estimator
     detector = synthetic_detector()
-    one_block = synthetic_tracked_signal(30.0dBHz, 1, 7; make_estimator)
-    reference_cn0 = estimate_cn0(one_block)
-    reference_snr = uconvert(
-        NoUnits,
-        Unitful.linear(reference_cn0) *
-        get_last_fully_integrated_integration_time(one_block),
-    )
+    one_period = synthetic_record(40.0dBHz, 1, 7; make_estimator)
+    reference_cn0 = record_cn0(one_period)
+    reference_snr =
+        uconvert(NoUnits, Unitful.linear(reference_cn0) * one_period.integration_time)
 
-    for num_blocks in (2, 4, 20)
-        relabelled =
-            TrackedSignal(one_block; last_fully_integrated_num_code_blocks = num_blocks)
-        cn0 = estimate_cn0(relabelled)
+    for num_periods in (2, 4, 20)
+        relabelled = relabel(one_period, num_periods)
+        cn0 = record_cn0(relabelled)
         # Exactly 10·log10(N) dB lower — the only thing that changed is the divisor.
-        @test ustrip(reference_cn0) - ustrip(cn0) ≈ 10 * log10(num_blocks)
-        snr = uconvert(
-            NoUnits,
-            Unitful.linear(cn0) *
-            get_last_fully_integrated_integration_time(relabelled),
-        )
-        @test snr == reference_snr
+        @test ustrip(reference_cn0) - ustrip(cn0) ≈ 10 * log10(num_periods)
+        snr = uconvert(NoUnits, Unitful.linear(cn0) * relabelled.integration_time)
+        @test snr ≈ reference_snr
         @test synthetic_is_below(detector, relabelled) ==
-              synthetic_is_below(detector, one_block)
+              synthetic_is_below(detector, one_period)
     end
 end
 
 @testset "The noise reference applies the integration time per record" begin
-    # The other half of the same seam, for the estimator Tracking 7 defaults to. It divides
-    # by `T` as it folds each record — where that record's own length is known — so
+    # The other half of the same seam, for the estimator TrackingLoops defaults to. It
+    # divides by `T` as it folds each record — where that record's own length is known — so
     # `estimate_cn0` reports the true CN0 whatever the record length, and relabelling a
     # buffer after the fact cannot move it. The detector needs no case distinction either
     # way: what it thresholds is the record's post-integration SNR, and it multiplies the
     # record's own `T` back in regardless of when the estimator divided it out.
-    one_block = synthetic_tracked_signal(30.0dBHz, 1, 7; make_estimator = default_estimator)
-    @test isapprox(ustrip(estimate_cn0(one_block)), 30.0, atol = 2.0)
+    one_period = synthetic_record(30.0dBHz, 1, 7; make_estimator = default_estimator)
+    @test isapprox(ustrip(record_cn0(one_period)), 30.0, atol = 2.0)
 
-    for num_blocks in (2, 4, 20)
-        relabelled =
-            TrackedSignal(one_block; last_fully_integrated_num_code_blocks = num_blocks)
+    for num_periods in (2, 4, 20)
         # Bit-identical, not merely close: `estimate_cn0` never reads the argument.
-        @test estimate_cn0(relabelled) == estimate_cn0(one_block)
+        @test record_cn0(relabel(one_period, num_periods)) == record_cn0(one_period)
 
-        # A genuine N-block record at the same CN0 — the amplitude grows with the record,
+        # A genuine N-period record at the same CN0 — the amplitude grows with the record,
         # and the per-record divisor grows with it — lands on the same truth rather than on
         # N times it. That is what makes the number the detector credits `T` to a real CN0
         # under this estimator as much as under the moment ratio.
-        folded = synthetic_tracked_signal(
+        folded = synthetic_record(
             30.0dBHz,
-            num_blocks,
+            num_periods,
             7;
             make_estimator = default_estimator,
         )
-        @test isapprox(ustrip(estimate_cn0(folded)), 30.0, atol = 2.0)
+        @test isapprox(ustrip(record_cn0(folded)), 30.0, atol = 2.0)
     end
 end
 
-@testset "An N-block record buys exactly 10·log10(N) dB of CN0 ($name)" for (
+@testset "An N-period record buys exactly 10·log10(N) dB of CN0 ($name)" for (
     name,
     make_estimator,
 ) in (("default estimator", default_estimator), ("moments", moments_estimator))
-    # At a fixed CN0 the prompt amplitude grows as √(N·T), so an N-block record at CN0 `x`
-    # produces the identical prompt buffer to a one-block record at `x + 10·log10(N)` dB.
+    # At a fixed CN0 the prompt amplitude grows as √(N·T), so an N-period record at CN0 `x`
+    # produces the identical prompt buffer to a one-period record at `x + 10·log10(N)` dB.
     # The detector must therefore make the identical decision — per realization, not just
     # on average. This is the property the fix exists to provide.
     detector = synthetic_detector()
-    for num_blocks in (2, 4, 20), cn0 in (18.0dBHz, 25.0dBHz, 31.0dBHz)
-        equivalent = cn0 + 10 * log10(num_blocks) * u"dB"
+    for num_periods in (2, 4, 20), cn0 in (18.0dBHz, 25.0dBHz, 31.0dBHz)
+        equivalent = cn0 + 10 * log10(num_periods) * u"dB"
         for seed = 1:25
             @test synthetic_is_below(
                 detector,
-                synthetic_tracked_signal(cn0, num_blocks, seed; make_estimator),
+                synthetic_record(cn0, num_periods, seed; make_estimator),
             ) == synthetic_is_below(
                 detector,
-                synthetic_tracked_signal(equivalent, 1, seed; make_estimator),
+                synthetic_record(equivalent, 1, seed; make_estimator),
             )
         end
     end
 end
 
-@testset "Longer records hold lock on signals a one-block record drops ($name)" for (
+@testset "Longer records hold lock on signals a one-period record drops ($name)" for (
     name,
     make_estimator,
 ) in (("default estimator", default_estimator), ("moments", moments_estimator))
     # The statistical consequence of the above, over many noise realizations, with wide
     # margins rather than any single realization's outcome. The margins are wide enough to
-    # hold for both estimators even though they disagree by ~3 dB near threshold: at a true
+    # hold for both estimators even though they disagree by ~1 dB near threshold: at a true
     # 25 dBHz the noise reference's median is 25.1, while the moment ratio's noise floor
-    # puts it at 27.9.
+    # puts it at 26.4.
     detector = synthetic_detector()
 
-    # 22 dBHz is ~8 dB under the threshold: a one-block record almost always drops it,
-    # while 20 blocks (13 dB of credit) puts it comfortably above.
+    # 22 dBHz is ~8 dB under the threshold: a one-period record almost always drops it,
+    # while 20 code periods (13 dB of credit) puts it comfortably above.
     @test synthetic_hold_rate(detector, 22.0dBHz, 1; make_estimator) < 0.4
     @test synthetic_hold_rate(detector, 22.0dBHz, 20; make_estimator) > 0.95
-    # Monotone in the number of blocks credited.
+    # Monotone in the number of code periods credited.
     rates =
         [synthetic_hold_rate(detector, 25.0dBHz, n; make_estimator) for n in (1, 2, 4, 20)]
     @test issorted(rates)
@@ -1062,23 +1047,24 @@ end
     # noise-only channel any more likely to be called locked. Checked on the moment ratio,
     # which is the estimator that actually has a noise-only false-alarm rate to raise.
     detector = synthetic_detector()
-    false_alarm_one_block = synthetic_hold_rate(detector, 0.0dBHz, 1)
-    false_alarm_twenty_blocks = synthetic_hold_rate(detector, 0.0dBHz, 20)
-    @test isapprox(false_alarm_one_block, false_alarm_twenty_blocks; atol = 0.05)
+    false_alarm_one_period = synthetic_hold_rate(detector, 0.0dBHz, 1)
+    false_alarm_twenty_periods = synthetic_hold_rate(detector, 0.0dBHz, 20)
+    @test isapprox(false_alarm_one_period, false_alarm_twenty_periods; atol = 0.05)
 
-    # That rate is high: `cn0_threshold` is a fixed number, not a CFAR threshold calibrated
-    # against the estimator's noise distribution, and `MomentsCN0Estimator` reports a median
-    # of ~27.6 dBHz on pure noise at 100 prompts. Pinned here so a future move to a
-    # false-alarm-parameterized threshold shows up as a deliberate change.
-    @test 0.1 < false_alarm_one_block < 0.35
+    # That rate is not small: `cn0_threshold` is a fixed number, not a CFAR threshold
+    # calibrated against the estimator's noise distribution, and `MomentsCN0Estimator`
+    # reports a median of ~24 dBHz on pure noise at 100 prompts, clearing 30 dBHz on ~10% of
+    # them. Pinned here so a future move to a false-alarm-parameterized threshold shows up
+    # as a deliberate change.
+    @test 0.05 < false_alarm_one_period < 0.2
 
     # The out-of-lock dwell is what actually suppresses those transients: end to end, pure
     # noise loses lock for every record length. 500 updates rather than 200, because a fresh
-    # detector is in its pull-in stage (600 code periods) and the moment ratio pays time back
-    # on the ~22% of noise realizations that clear the threshold, so the clock climbs at only
-    # ~0.55 of `signal_duration` per update.
-    for num_code_blocks in (1, 20)
-        driven = synthetic_drive(synthetic_detector(), 0.0dBHz, num_code_blocks, 1:500)
+    # detector is in its pull-in stage (600 code periods) and the moment ratio pays time
+    # back on the ~10% of noise realizations that clear the threshold, so the clock climbs
+    # at only ~0.8 of `signal_duration` per update.
+    for num_code_periods in (1, 20)
+        driven = synthetic_drive(synthetic_detector(), 0.0dBHz, num_code_periods, 1:500)
         @test !GNSSReceiver.is_in_lock(driven)
         @test driven.dwell.out_of_lock_time >=
               GNSSReceiver.current_out_of_lock_time_threshold(driven)
@@ -1087,17 +1073,17 @@ end
 
 @testset "Tracking's default estimator has no noise-only false alarms" begin
     # What Tracking's default estimator changes for the detector. The moment ratio
-    # manufactures ~27.6 dBHz out of pure noise; the noise reference divides by a floor it
-    # measured rather than by one it inferred from the same prompts, so on pure noise its
-    # per-record terms average to about zero — `-Inf dBHz` on about half the realizations,
-    # single digits on the rest. Either way a dead or falsely acquired channel clears no
-    # threshold at all, at any record length.
+    # manufactures a median ~24 dBHz out of pure noise; the noise reference divides by a
+    # floor it measured rather than by one it inferred from the same prompts, so on pure
+    # noise its per-record terms average to about zero — `-Inf dBHz` on about half the
+    # realizations, single digits on the rest. Either way a dead or falsely acquired channel
+    # clears no threshold at all, at any record length.
     detector = synthetic_detector()
-    for num_code_blocks in (1, 20)
+    for num_code_periods in (1, 20)
         @test synthetic_hold_rate(
             detector,
             0.0dBHz,
-            num_code_blocks;
+            num_code_periods;
             make_estimator = default_estimator,
         ) == 0.0
     end
@@ -1129,10 +1115,10 @@ end
     # that came out of Tracking's estimator rather than being fabricated.
 
     # Note on drive lengths: they are sized for the moment ratio, which clears the threshold
-    # on ~20% of noise realizations, so a failing signal accumulates out-of-lock time at
-    # only ~0.6·signal_duration per update (the detector pays time back on the realizations
-    # that pass) and needs ~85 updates to cross a 200 ms threshold. 200 updates leaves
-    # comfortable margin; the noise reference gets there in 70.
+    # on ~10% of noise realizations, so a failing signal accumulates out-of-lock time at
+    # only ~0.8·signal_duration per update (the detector pays time back on the realizations
+    # that pass) and needs ~80 updates, warm-up included, to cross a 200 ms threshold. 200
+    # updates leaves comfortable margin; the noise reference gets there in 70.
 
     # A healthy signal warms up, stays locked, and latches out of its pull-in stage.
     healthy = synthetic_drive(synthetic_detector(), 45.0dBHz, 1, 1:200; make_estimator)
@@ -1147,16 +1133,17 @@ end
     @test collapsed.dwell.out_of_lock_time >=
           GNSSReceiver.current_out_of_lock_time_threshold(collapsed)
 
-    # A 20 dBHz signal is 10 dB under the threshold, so one-block records drop it — but
-    # 20-block records hold it without ever accumulating any out-of-lock time at all,
+    # A 20 dBHz signal is 10 dB under the threshold, so one-period records drop it — but
+    # 20-period records hold it without ever accumulating any out-of-lock time at all,
     # because the 13 dB of credited integration time covers the shortfall. Same CN0, same
     # code path; only the record length differs. This is the fix in one comparison.
-    on_one_block = synthetic_drive(synthetic_detector(), 20.0dBHz, 1, 1:500; make_estimator)
-    on_twenty_blocks =
+    on_one_period =
+        synthetic_drive(synthetic_detector(), 20.0dBHz, 1, 1:500; make_estimator)
+    on_twenty_periods =
         synthetic_drive(synthetic_detector(), 20.0dBHz, 20, 1:500; make_estimator)
-    @test !GNSSReceiver.is_in_lock(on_one_block)
-    @test GNSSReceiver.is_in_lock(on_twenty_blocks)
-    @test on_twenty_blocks.dwell.out_of_lock_time == 0u"s"
+    @test !GNSSReceiver.is_in_lock(on_one_period)
+    @test GNSSReceiver.is_in_lock(on_twenty_periods)
+    @test on_twenty_periods.dwell.out_of_lock_time == 0u"s"
 end
 
 # ---------------------------------------------------------------------------------------

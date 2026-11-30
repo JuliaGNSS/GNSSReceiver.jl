@@ -27,36 +27,28 @@ using StaticArrays,
     Dictionaries,
     Dates
 
-# The per-record loop core — correlators, Doppler estimators, the noise and C/N₀
-# estimators — lives in TrackingLoops, and Tracking does not re-export it. So does
-# vector tracking: `VectorPLLAndDLL` is a Doppler estimator whose navigation engine
-# decodes every satellite, solves the PVT and closes the loops itself. Imported by
-# name rather than wholesale, so that TrackingLoops' wholesale exports (e.g.
-# `normalize`) cannot clash with the receiver's own names.
+# The tracking loops themselves — the scalar loop, and vector tracking's
+# `VectorTrackingLoop`, whose navigation processor decodes every satellite, solves the
+# PVT and closes the loops itself — live in TrackingLoops. Tracking re-exports the
+# readers of their results (`get_navigation_status`, `get_satellite_report`,
+# `get_carrier_loop_stage`, …) but not the loops, so those are imported by name rather
+# than wholesale, so that TrackingLoops' wholesale exports cannot clash with the
+# receiver's own names.
 import TrackingLoops
 using TrackingLoops:
     NumAnts,
-    AbstractDopplerEstimator,
+    AbstractTrackingLoop,
     AbstractPostCorrFilter,
-    ConventionalPLLAndDLL,
-    ConventionalAssistedPLLAndDLL,
-    CorrelatorNoiseEstimator,
+    ScalarTrackingLoop,
     DefaultPostCorrFilter,
-    VectorPLLAndDLL,
-    NavigationFilterConfig,
+    VectorTrackingLoop,
+    NavFilterConfig,
     VT_INELIGIBLE,
     VT_BELOW_HORIZON,
-    VECTOR_LOOP,
-    carrier_loop_stage,
-    default_wide_carrier_loop_filter_bandwidth,
-    effective_carrier_loop_filter_bandwidth,
     is_dataless_with_secondary_code,
-    navigation_cycle,
-    navigation_epoch,
-    navigation_solution,
-    navigation_status,
-    satellite_report,
-    vector_loop_members
+    get_scalar_loop,
+    get_min_tracking_cn0,
+    calc_carrier_doppler_pull_in_range
 
 using Unitful: m, s, ms, Hz, dBHz, dB, °, uconvert, NoUnits
 
@@ -97,10 +89,10 @@ using RINEXParser:
     nav_satellite_system,
     gnss_time_system,
     epoch_time
-# The constants and time-scale helpers `rinex/` works in are unexported where they are
-# defined, so they are bound here by name.
-using PositionVelocityTime: SPEED_OF_LIGHT, time_scale_offset_to_gpst
-using GNSSDecoder: SECONDS_PER_WEEK
+# The constants `rinex/` works in are unexported where they are defined, so they are bound
+# here by name.
+using PositionVelocityTime: SPEED_OF_LIGHT
+using GNSSSignals: SECONDS_PER_WEEK
 
 using PipeChannels: PipeChannel
 using SignalChannels:
@@ -114,7 +106,7 @@ using SignalChannels:
 
 export ReceiverState,
     receive,
-    NavigationFilterConfig,
+    NavFilterConfig,
     NumAnts,
     CombinedSignal,
     read_files,
@@ -135,53 +127,44 @@ using GNSSReceiver.SampleBuffers
 
 # Throughout the receiver, a satellite is keyed `(signal_id, prn)`; see `signal_group_key`.
 
-# Duration of one primary code period of `signal`. Defined for every signal — unlike a
-# bit period, it needs no bit rate — which is why the code-lock detector anchors its
-# CN0 threshold to it (see `CodeLockDetector`).
-primary_code_period(signal::AbstractGNSSSignal) =
-    uconvert(s, get_code_length(signal) / get_code_frequency(signal))
-
 # Number of samples spanning one primary code period of `signal` at `sampling_freq`.
 # Uses the same `ceil` convention as Acquisition's `plan_acquire`, so buffer sizing
 # matches the plan's sample requirement exactly.
 samples_per_code(signal::AbstractGNSSSignal, sampling_freq) =
-    ceil(
-        Int,
-        get_code_length(signal) * upreferred(sampling_freq / get_code_frequency(signal)),
-    )
-
-# Code periods per navigation data bit, matching Acquisition's `plan_acquire`.
-# `nothing` for dataless (pilot) signals, which carry no bit-period constraint.
-function code_periods_per_data_bit(signal::AbstractGNSSSignal, sampling_freq)
-    data_freq = get_data_frequency(signal)
-    (isfinite(ustrip(data_freq)) && ustrip(data_freq) > 0) || return nothing
-    ceil(Int, upreferred(sampling_freq / data_freq)) ÷
-    samples_per_code(signal, sampling_freq)
-end
+    ceil(Int, get_code_length(signal) * upreferred(sampling_freq / get_chip_rate(signal)))
 
 # Is a coherent window of `n_coh` code periods a length `plan_acquire` accepts? A
-# window spanning ≥ one data bit must cover whole bits, and (for tiered/pilot
+# window spanning ≥ one navigation bit must cover whole bits, and (for tiered/pilot
 # signals) whole secondary-code periods; sub-bit windows are unconstrained. This
 # mirrors the divisibility constraints `plan_acquire` enforces — it validates
-# these rather than deriving them, so the caller must land on a valid `n_coh`.
-function is_valid_coherent_length(signal::AbstractGNSSSignal, sampling_freq, n_coh::Int)
+# these rather than deriving them, so the caller must land on a valid `n_coh`. A dataless
+# pilot spans no bits (`get_code_periods_per_bit` is 0) and has no bit constraint. The
+# second form takes the secondary-code length and the code periods per bit directly, for a
+# plan whose satellites differ from the signal in either (BeiDou GEO; see
+# `plan_band_acquisition`).
+is_valid_coherent_length(signal::AbstractGNSSSignal, n_coh::Int) = is_valid_coherent_length(
+    n_coh,
+    get_secondary_code_length(signal),
+    get_code_periods_per_bit(signal),
+)
+function is_valid_coherent_length(n_coh::Int, secondary_code_length, code_periods_per_bit)
     n_coh <= 1 && return n_coh == 1
-    L = get_secondary_code_length(signal)
-    (L > 1 && n_coh % L != 0) && return false
-    bpc = code_periods_per_data_bit(signal, sampling_freq)
-    (!isnothing(bpc) && n_coh >= bpc && n_coh % bpc != 0) && return false
-    true
+    (secondary_code_length > 1 && n_coh % secondary_code_length != 0) && return false
+    spans_partial_bit =
+        !iszero(code_periods_per_bit) && n_coh >= code_periods_per_bit &&
+        n_coh % code_periods_per_bit != 0
+    !spans_partial_bit
 end
 
-# Coherent code-period count needed to reach a requested acquisition Doppler resolution. The
-# Doppler bin spacing of a coherent integration is 1 / (n_coh · T_code) =
-# get_code_frequency / (n_coh · get_code_length), so
-# n_coh = get_code_frequency / (Δf · get_code_length), rounded UP
-# (Δf is treated as a maximum). A `nothing` resolution means "no constraint" ⇒ a single code
-# period. This is set by the coherent integration *time* alone and is independent of the
-# carrier frequency (Fourier duality); the carrier only affects the Doppler search *span*,
-# not its resolution. Shared by the acquisition-signal chooser and `plan_band_acquisition`
-# so the two can never disagree on the required coherent length.
+# Coherent code-period count needed to reach a requested acquisition Doppler
+# resolution. The Doppler bin spacing of a coherent integration is 1 / (n_coh · T_code)
+# = get_chip_rate / (n_coh · get_code_length), so n_coh = get_chip_rate /
+# (Δf · get_code_length), rounded UP (Δf is treated as a maximum). A `nothing`
+# resolution means "no constraint" ⇒ a single code period. This is set by the
+# coherent integration *time* alone and is independent of the carrier frequency
+# (Fourier duality); the carrier only affects the Doppler search *span*, not its
+# resolution. Shared by the acquisition-signal chooser and `plan_band_acquisition` so the
+# two can never disagree on the required coherent length.
 function coherent_code_periods_for_resolution(
     signal::AbstractGNSSSignal,
     acq_doppler_resolution,
@@ -192,29 +175,33 @@ function coherent_code_periods_for_resolution(
         ceil(
             Int,
             upreferred(
-                get_code_frequency(signal) /
-                (acq_doppler_resolution * get_code_length(signal)),
+                get_chip_rate(signal) / (acq_doppler_resolution * get_code_length(signal)),
             ),
         ),
     )
 end
 
-# Wall-clock duration of a coherent integration of `n_coh` code periods of `signal`
-# (n_coh · T_code = n_coh · get_code_length / get_code_frequency). Used to compare the
-# pilot's and data component's acquisition windows on the same (time) axis.
+# Wall-clock duration of a coherent integration of `n_coh` code periods of `signal`. Used to
+# compare the pilot's and data component's acquisition windows on the same (time) axis.
 coherent_integration_time(signal::AbstractGNSSSignal, n_coh::Integer) =
-    n_coh * get_code_length(signal) / get_code_frequency(signal)
+    n_coh * get_code_period(signal)
 
 # Snap a resolution-derived coherent code-period count UP to the smallest value
 # `plan_acquire` accepts (see `is_valid_coherent_length`). Rounding up (never down)
 # keeps the achieved Doppler resolution (∝ 1/n_coh) at least as fine as requested —
 # `acq_doppler_resolution` is treated as a maximum, so snapping must not coarsen it.
 # A valid length always exists above `ideal` (multiples of the secondary-code /
-# data-bit period), so the search terminates.
-function snap_coherent_code_periods(signal::AbstractGNSSSignal, sampling_freq, ideal::Int)
+# bit period), so the search terminates.
+snap_coherent_code_periods(signal::AbstractGNSSSignal, ideal::Int) =
+    snap_coherent_code_periods(
+        ideal,
+        get_secondary_code_length(signal),
+        get_code_periods_per_bit(signal),
+    )
+function snap_coherent_code_periods(ideal::Int, secondary_code_length, code_periods_per_bit)
     ideal <= 1 && return 1
     n_coh = ideal
-    while !is_valid_coherent_length(signal, sampling_freq, n_coh)
+    while !is_valid_coherent_length(n_coh, secondary_code_length, code_periods_per_bit)
         n_coh += 1
     end
     n_coh
@@ -310,26 +297,27 @@ struct ReceiverSatState{DS<:GNSSDecoderState}
     time_out_of_lock::typeof(1.0s)
     num_unsuccessful_reacquisition::Int
     # Whether the satellite's tracking loops are closed by the vector-tracking
-    # navigation filter (TrackingLoops' `VectorPLLAndDLL`). Cached from the
-    # estimator's satellite report every chunk so lock handling and reacquisition
-    # — which run without the estimator at hand — can consult it.
+    # navigation filter (TrackingLoops' `VectorTrackingLoop`). Cached from the
+    # vector loop's satellite report every chunk so lock handling and reacquisition
+    # — which run without the tracking loop at hand — can consult it.
     vector_controlled::Bool
 end
 
 function ReceiverSatState(
     acq::Acquisition.AcquisitionResults,
     decoder::GNSSDecoderState,
-    code_lock_cn0_threshold::typeof(1.0dBHz) = get_default_code_lock_cn0_threshold(acq.system),
+    code_lock_cn0_threshold::typeof(1.0dBHz) =
+        get_default_code_lock_cn0_threshold(acq.signal),
 )
     ReceiverSatState(
         acq.prn,
         decoder,
         CodeLockDetector(;
             cn0_threshold = code_lock_cn0_threshold,
-            reference_integration_time = primary_code_period(acq.system),
+            reference_integration_time = get_code_period(acq.signal),
         ),
         CarrierLockDetector(;
-            reference_integration_time = primary_code_period(acq.system),
+            reference_integration_time = get_code_period(acq.signal),
         ),
         0.0s,
         0.0s,
@@ -352,10 +340,10 @@ function ReceiverSatState(
         CodeLockDetector(;
             cn0_threshold = code_lock_cn0_threshold,
             # The detector runs on the ranging signal, so its code period is the reference.
-            reference_integration_time = primary_code_period(ranging_signal(signal)),
+            reference_integration_time = get_code_period(ranging_signal(signal)),
         ),
         CarrierLockDetector(;
-            reference_integration_time = primary_code_period(ranging_signal(signal)),
+            reference_integration_time = get_code_period(ranging_signal(signal)),
         ),
         0.0s,
         0.0s,
@@ -412,7 +400,7 @@ end
 
 # One receiver state spanning every RF band. `Tracking` tracks all bands from a
 # single `TrackState` (its groups carry their own band tag; `track` takes one
-# `BandMeasurement` per band — see `process`), so `track_state`,
+# `BandSamples` per band — see `process`), so `track_state`,
 # `receiver_sat_states`, `pvt`, `runtime` and `last_time_pvt_ran` are shared
 # across bands and stored once. Only acquisition is intrinsically per-band — each
 # band buffers its own RF stream — so `acquisition_buffers` and
@@ -422,9 +410,10 @@ end
 # bands), each value a per-constellation dictionary of `ReceiverSatState` by PRN.
 #
 # Under vector tracking the navigation state — decoders, PVT and the navigation
-# filter — lives in the `TrackState`'s Doppler estimator (`VectorPLLAndDLL`), which
-# `track!` advances; `navigation_cycle` is the estimator's cycle count the receiver
-# last copied the solution of. A scalar receiver leaves it at `0`.
+# filter — lives in the `TrackState`'s tracking loop (`VectorTrackingLoop`), which
+# `track!` advances; `navigation_update_index` is the vector loop's
+# `get_navigation_update_index` the receiver last read — the solution it last copied,
+# and the satellite releases it has acted on. A scalar receiver leaves it at `0`.
 #
 # `code_lock_cn0_threshold` is the C/N₀ a satellite must hold to be in lock, fixed at
 # construction: `process` builds every satellite's code lock detector with it and the
@@ -443,7 +432,7 @@ struct ReceiverState{
     acquisition_buffers::AB
     last_time_acquisition_ran::LT
     pvt::P
-    navigation_cycle::Int
+    navigation_update_index::Int
     runtime::typeof(1.0s)
     last_time_pvt_ran::typeof(1.0s)
     code_lock_cn0_threshold::C
@@ -457,66 +446,13 @@ _flatten_signals(band_signals::Tuple) =
 
 get_num_ants(num_ants::NumAnts{N}) where {N} = N
 
+# The post-correlation filter every satellite starts from: the eigen-beamformer for an
+# antenna array, none for a single antenna. `TrackState` takes it as the template each
+# satellite gets a copy of, and measures each signal's noise floor on the same `num_ants`
+# antennas, which the beamformer's weights reduce to the satellite's own (`N₀ = wᴴR̂w`).
 create_post_corr_filter(num_ants::NumAnts{N}) where {N} =
     EigenBeamformer(get_num_ants(num_ants))
 create_post_corr_filter(::NumAnts{1}) = DefaultPostCorrFilter()
-
-# The single canonical way this receiver builds a `TrackedSat`: each signal's
-# default correlator, the beamformer injected as post-correlation filter for the
-# multi-antenna case, and the receiver's Doppler estimator seeding the per-sat
-# estimator state. A `TrackState`'s satellite-slot types are frozen at
-# construction, so the empty slot-type template in `ReceiverState` and the
-# acquisition handover in `process` must both construct sats through here —
-# otherwise `merge_sats` rejects the handed-over sats for their slot type.
-function create_tracked_sat(
-    signals::Tuple{AbstractGNSSSignal,Vararg{AbstractGNSSSignal}},
-    prn,
-    code_phase,
-    carrier_doppler,
-    num_ants::NumAnts,
-    doppler_estimator::AbstractDopplerEstimator,
-)
-    TrackedSat(
-        signals,
-        prn,
-        code_phase,
-        carrier_doppler;
-        num_ants,
-        post_corr_filter = create_post_corr_filter(num_ants),
-        doppler_estimator,
-    )
-end
-
-# The per-signal noise references a `TrackState` is built with. `Tracking` measures the
-# noise floor once per *signal* (keyed by `get_signal_id`) and divides each record's
-# prompt power by that measured density — the receiver leaves every signal on Tracking's
-# default CN0 estimator, which is the one that reads it, so every tracked signal needs an
-# entry or its CN0 reads `-Inf dBHz`. That means both halves of a `CombinedSignal` (pilot
-# and data are separate `TrackedSignal`s, each with their own estimator), and one shared
-# entry where two groups carry the same signal — the floor is a property of the
-# modulation, not of how the receiver grouped it.
-#
-# `CorrelatorNoiseEstimator`'s defaults are Tracking's own (1 s sliding window, 1.5-chip
-# taps, ±5 kHz carrier dither); the antenna count is the one thing that is not a default,
-# and it is not configuration either. An `M`-antenna reference measures the array's `M×M`
-# spatial noise covariance, which each satellite reduces to its own scalar floor through
-# its beamforming weights (`N₀ = wᴴR̂w`, see `create_post_corr_filter`); measured on fewer
-# antennas than the group tracks, the floor and the prompt it is divided into would
-# describe different arrays, and Tracking rejects the mismatch at construction.
-create_noise_estimators(signals::Tuple, num_ants::NumAnts) =
-    _noise_estimators(_flatten_signals(map(tracking_signals, signals)), num_ants)
-
-# Fold one single-entry NamedTuple per signal together. The deduplication is `merge`'s,
-# and that is the point: it resolves the shared keys in the *type* domain, where a
-# value-level "have I seen this id yet?" test infers as a union of key sets and takes the
-# whole `TrackState`'s type down with it.
-_noise_estimators(::Tuple{}, ::NumAnts) = NamedTuple()
-_noise_estimators(signals::Tuple, num_ants::NumAnts) = merge(
-    _noise_estimator(first(signals), num_ants),
-    _noise_estimators(Base.tail(signals), num_ants),
-)
-_noise_estimator(signal, num_ants::NumAnts) =
-    NamedTuple{(get_signal_id(signal),)}((CorrelatorNoiseEstimator(; num_ants),))
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Pilot + data combined tracking
@@ -554,7 +490,7 @@ end
 data_signal(signal::AbstractGNSSSignal) = signal
 data_signal(signal::CombinedSignal) = signal.data
 
-# The signal the code/carrier loops range on — the `Tracking` estimator-driver
+# The signal the code/carrier loops range on — the `Tracking` loop driver
 # (first entry of `tracking_signals`), and the one the CN0 and lock detectors
 # read.
 ranging_signal(signal::AbstractGNSSSignal) = signal
@@ -588,14 +524,13 @@ const MAX_SECONDARY_CODE_ROTATIONS = 32
 # B2a-Q (L=100>32) always fall back to data. A plain (non-combined) signal — B1I, B3I
 # and B2b-I among them, none of which has a pilot component — is its own acquisition
 # signal.
-acquisition_signal(signal::AbstractGNSSSignal, sampling_freq, acq_doppler_resolution) =
-    signal
-function acquisition_signal(signal::CombinedSignal, sampling_freq, acq_doppler_resolution)
+acquisition_signal(signal::AbstractGNSSSignal, acq_doppler_resolution) = signal
+function acquisition_signal(signal::CombinedSignal, acq_doppler_resolution)
     pilot, data = signal.pilot, signal.data
     # Coherent length each component needs to meet the requested resolution, snapped to a
     # length `plan_acquire` accepts (the same value `plan_band_acquisition` will build).
     snap(s) = snap_coherent_code_periods(
-        s, sampling_freq, coherent_code_periods_for_resolution(s, acq_doppler_resolution))
+        s, coherent_code_periods_for_resolution(s, acq_doppler_resolution))
     n_coh_pilot = snap(pilot)
     within_cap =
         n_coh_pilot == 1 || get_secondary_code_length(pilot) <= MAX_SECONDARY_CODE_ROTATIONS
@@ -617,12 +552,12 @@ tracking_signals(signal::CombinedSignal) = (signal.pilot, signal.data)
 const RANGING_SIGNAL_INDEX = 1
 data_signal_index(signal) = length(tracking_signals(signal))
 
-# Tracking-group key / `sat_data` key for a signal: the id of the signal the loops
-# range on — the pilot for a `CombinedSignal`, and the signal itself (its data
-# component) for a plain signal. This is exactly what PVT keys `pvt.sats` by (we hand
-# `calc_pvt` the ranging signal), so tracking groups, `receiver_sat_states`, acq
-# plans, `sat_data` and `pvt.sats` all share one `(signal, prn)` namespace. Decoding
-# still runs on the group's data component regardless of the key.
+# Tracking-group key / `sat_data` key for a signal: the id of the signal the loops range on
+# — the pilot for a `CombinedSignal`, and the signal itself (its data component) for a plain
+# signal. This is exactly what PVT keys `pvt.observations` by (we hand `calc_pvt` the
+# ranging signal), so tracking groups, `receiver_sat_states`, acq plans, `sat_data` and
+# `pvt.observations` all share one `(signal, prn)` namespace. Decoding still runs on the
+# group's data component regardless of the key.
 signal_group_key(signal) = get_signal_id(ranging_signal(signal))
 
 # RF band of a signal, taken from its ranging signal (a pilot/data pair shares one
@@ -691,30 +626,30 @@ function rx_center_frequency(signals)
     get_center_frequency(ranging_signal(first(signals)))
 end
 
-# The scalar loop every satellite runs fresh from acquisition: the conventional
-# FLL-assisted PLL/DLL, under vector tracking too, where `VectorPLLAndDLL` wraps it
+# The scalar loop every satellite runs fresh from acquisition: TrackingLoops' default,
+# the FLL-assisted PLL/DLL, under vector tracking too, where `VectorTrackingLoop` wraps it
 # until the navigation filter takes the satellite over. Acquisition sizes its Doppler
 # bins from this loop's pull-in range.
-const SCALAR_DOPPLER_ESTIMATOR = ConventionalAssistedPLLAndDLL()
+const SCALAR_TRACKING_LOOP = ScalarTrackingLoop()
 
-# How a signal is given to the vector estimator: a plain signal is ranged on and decoded
+# How a signal is given to the vector loop: a plain signal is ranged on and decoded
 # alike; a `CombinedSignal` as `pilot => data`, so the satellite ranges on the pilot that
-# drives its loops and the estimator decodes the data component.
+# drives its loops and the vector loop decodes the data component.
 vector_tracking_signal(signal::AbstractGNSSSignal) = signal
 vector_tracking_signal(signal::CombinedSignal) = signal.pilot => signal.data
 
-# The tracking loops' Doppler estimator for the `vector_tracking` mode, which is either
-# a switch or the navigation filter's configuration: `false` gives the conventional
-# FLL-assisted PLL/DLL for scalar tracking, `true` vector tracking with the
-# `NavigationFilterConfig` defaults, and a `NavigationFilterConfig` both enables it and
-# describes the platform and oscillator. Vector tracking runs TrackingLoops'
-# `VectorPLLAndDLL` over every signal (see `vector_tracking_signal`), which wraps that
-# same scalar loop and owns the whole navigation pipeline — decoding, the scalar PVT that
-# seeds the filter and the filter itself, run once every `pvt_update_interval`. Not
-# user-selectable — the mode alone determines it.
-doppler_estimator_for(vector_tracking::Bool, signals; kwargs...) =
-    vector_tracking ? doppler_estimator_for(NavigationFilterConfig(), signals; kwargs...) :
-    SCALAR_DOPPLER_ESTIMATOR
+# The tracking loop for the `vector_tracking` mode, which is either a switch or the
+# navigation filter's configuration: `false` gives the FLL-assisted PLL/DLL for scalar
+# tracking, `true` vector tracking with the `NavFilterConfig` defaults, and a
+# `NavFilterConfig` both enables it and describes the platform and oscillator. Vector
+# tracking runs TrackingLoops' `VectorTrackingLoop` over every signal (see
+# `vector_tracking_signal`), which wraps that same scalar loop and owns the whole
+# navigation pipeline — decoding, the scalar PVT that seeds the filter and the filter
+# itself, run once every `pvt_update_interval`. Not user-selectable — the mode alone
+# determines it.
+tracking_loop_for(vector_tracking::Bool, signals; kwargs...) =
+    vector_tracking ? tracking_loop_for(NavFilterConfig(), signals; kwargs...) :
+    SCALAR_TRACKING_LOOP
 
 # The vector loop's lock threshold — the C/N₀ a satellite must hold to count as in lock to
 # the navigation filter, and its residual PLL's reference — is the receiver's code-lock
@@ -722,8 +657,8 @@ doppler_estimator_for(vector_tracking::Bool, signals; kwargs...) =
 # same number. `nothing` takes the per-signal default; the vector loop has one threshold
 # for every signal, so the lowest of them, which never asks more of a satellite than its
 # own code lock detector does.
-function doppler_estimator_for(
-    filter_config::NavigationFilterConfig,
+function tracking_loop_for(
+    nav_filter_config::NavFilterConfig,
     signals;
     pvt_update_interval = 100ms,
     enable_ionospheric_correction = true,
@@ -731,19 +666,19 @@ function doppler_estimator_for(
     approximate_year::Integer = year(now(UTC)),
     code_lock_cn0_threshold = nothing,
 )
-    lock_cn0_threshold = something(
+    min_tracking_cn0 = something(
         code_lock_cn0_threshold,
         minimum(
             signal -> get_default_code_lock_cn0_threshold(ranging_signal(signal)),
             signals,
         ),
     )
-    VectorPLLAndDLL(
+    VectorTrackingLoop(
         map(vector_tracking_signal, signals)...;
-        inner = SCALAR_DOPPLER_ESTIMATOR,
-        filter_config,
-        vt_update_interval = pvt_update_interval,
-        lock_cn0_threshold,
+        scalar_loop = SCALAR_TRACKING_LOOP,
+        nav_filter_config,
+        navigation_update_interval = pvt_update_interval,
+        min_tracking_cn0,
         approximate_year,
         enable_ionospheric_correction,
         enable_tropospheric_correction,
@@ -754,13 +689,13 @@ end
 # signal tuples and pre-built per-band acquisition buffers (keyed by `band_key`).
 # All signals across all bands become tracking groups in a single `TrackState`,
 # keyed by their (unique) group key. The navigation keywords configure the vector
-# estimator, which runs the navigation cycle itself; a scalar receiver takes them
+# loop, which runs the navigation updates itself; a scalar receiver takes them
 # per chunk in `process` instead.
 function ReceiverState(
     band_signals::Tuple,
     acquisition_buffers::NamedTuple;
     num_ants::NumAnts = NumAnts(1),
-    vector_tracking::Union{Bool,NavigationFilterConfig} = false,
+    vector_tracking::Union{Bool,NavFilterConfig} = false,
     pvt_update_interval = 100ms,
     enable_ionospheric_correction = true,
     enable_tropospheric_correction = true,
@@ -769,7 +704,7 @@ function ReceiverState(
 )
     signals = _flatten_signals(band_signals)
     assert_decodable(signals)
-    doppler_estimator = doppler_estimator_for(
+    tracking_loop = tracking_loop_for(
         vector_tracking,
         signals;
         pvt_update_interval,
@@ -781,18 +716,17 @@ function ReceiverState(
     group_keys = map(signal_group_key, signals)
     # One tracking group per signal: a plain signal alone, a `CombinedSignal` as its
     # pilot (ranging driver) + data component (see `tracking_signals`). Each group
-    # carries its own band, so a single `TrackState` spans every band. Each group's
-    # empty satellite dictionary is typed after a template built through
-    # `create_tracked_sat` — the same constructor the acquisition handover uses — so
-    # acquired sats merge without a slot-type mismatch (see `create_tracked_sat`).
-    groups = NamedTuple{group_keys}(map(signals) do signal
-        sigs = tracking_signals(signal)
-        template = create_tracked_sat(sigs, 0, 0.0, 0.0Hz, num_ants, doppler_estimator)
-        sats = Dictionary{Int,typeof(template)}(Int[], typeof(template)[])
-        SignalGroup(get_band(first(sigs)), sats, sigs, num_ants)
-    end)
-    track_state =
-        TrackState(groups, doppler_estimator, create_noise_estimators(signals, num_ants))
+    # carries its own band, so a single `TrackState` spans every band. Every satellite
+    # `process` hands over from acquisition starts from a copy of the group's template,
+    # with each signal's default correlator and C/N₀ estimator and the receiver's
+    # post-correlation filter; `TrackState` measures the noise floor of every signal the
+    # C/N₀ estimators read, once per signal id and on the groups' `num_ants` antennas.
+    track_state = TrackState(;
+        signals = NamedTuple{group_keys}(map(tracking_signals, signals)),
+        tracking_loop,
+        num_ants,
+        post_corr_filter = create_post_corr_filter(num_ants),
+    )
     receiver_sat_states = NamedTuple{group_keys}(map(signals) do signal
         DS = decoder_state_type(signal)
         Dictionary{Int,ReceiverSatState{DS}}()
@@ -819,22 +753,22 @@ end
 Build the initial receiver state for tracking `signals`, where `T` is the element type of
 the incoming signal samples (e.g. `ComplexF64` or `Complex{Int16}`).
 
-`signals` is a single GNSS signal, a [`CombinedSignal`](@ref) pilot+data pair, or a tuple
-of these sharing one RF band; each becomes a tracking group in a single `TrackState`,
-keyed by its ranging signal's id. `num_samples_for_acquisition` sizes the acquisition
-sample buffer, and `num_ants` selects single- versus multi-antenna processing.
-`vector_tracking = true` closes the tracking loops through a navigation filter instead
-of per-satellite loop filters (the tracking-loop estimator follows from this: the
-conventional FLL-assisted PLL/DLL for scalar, TrackingLoops' `VectorPLLAndDLL` for vector
-tracking); pass a [`NavigationFilterConfig`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/) instead of `true` to describe the platform's
-dynamics and the receiver's oscillator to that filter. The vector estimator decodes the
-satellites and solves the PVT itself, so it takes the remaining keywords —
-`pvt_update_interval` (its navigation cycle), `enable_ionospheric_correction`,
-`enable_tropospheric_correction` and `approximate_year` — here, at construction, and
-`code_lock_cn0_threshold` sets the C/N₀ a satellite must hold to be in lock, both to its
-code lock detector and to the navigation filter (`nothing`, the default, takes
-`GNSSReceiver.get_default_code_lock_cn0_threshold`); the state carries it, so `process`
-judges every satellite by the threshold the vector loop does. A
+`signals` is a single GNSS signal, a [`CombinedSignal`](@ref) pilot+data pair, or a tuple of
+these sharing one RF band; each becomes a tracking group in a single `TrackState`, keyed by
+its ranging signal's id. `num_samples_for_acquisition` sizes the acquisition sample buffer,
+and `num_ants` selects single- versus multi-antenna processing. `vector_tracking = true`
+closes the tracking loops through a navigation filter instead of per-satellite loop filters
+(the tracking loop follows from this: TrackingLoops' FLL-assisted `ScalarTrackingLoop` for
+scalar, its `VectorTrackingLoop` for vector tracking); pass a
+[`NavFilterConfig`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/)
+instead of `true` to describe the platform's dynamics and the receiver's oscillator to that
+filter. The vector loop decodes the satellites and solves the PVT itself, so it takes the
+remaining keywords — `pvt_update_interval` (its navigation update interval),
+`enable_ionospheric_correction`, `enable_tropospheric_correction` and `approximate_year` —
+here, at construction, and `code_lock_cn0_threshold` sets the C/N₀ a satellite must hold to
+be in lock, both to its code lock detector and to the navigation filter (`nothing`, the
+default, takes `GNSSReceiver.get_default_code_lock_cn0_threshold`); the state carries it, so
+`process` judges every satellite by the threshold the vector loop does. A
 [`CombinedSignal`](@ref) ranges on its pilot and decodes its data component under vector
 tracking too. One
 `ReceiverState` spans every band; pass the per-band signal tuples and pre-built acquisition
