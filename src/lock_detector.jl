@@ -40,9 +40,9 @@ So these timings are durations. Counted in code periods, they would make a Galil
 satellite wait four times and a GPS L1C-D one ten times as long as a GPS L1 C/A satellite
 before ranging, although their code loops settle in the same second.
 
-Every detector takes a `reference_integration_time` — one primary code period of the signal it
-runs on, which the receiver passes from `primary_code_period` — for its evidence counts. The
-fields themselves are all in seconds.
+Every detector takes a `reference_integration_time` — one primary code period of the signal
+it runs on, which the receiver passes from GNSSSignals' `get_code_period` — for its evidence
+counts. The fields themselves are all in seconds.
 """
 abstract type AbstractLockDetector end
 
@@ -483,47 +483,47 @@ brings a satellite back.
 
 The comparison is made on the *post-integration* SNR, `CN0 · T`, rather than on CN0
 alone. `T` is the integration time of the record the CN0 estimate came from
-(Tracking's `get_last_fully_integrated_integration_time`), and `cn0_threshold` is the CN0
+(Tracking's `get_last_coherent_integration_time`), and `cn0_threshold` is the CN0
 demanded over `reference_integration_time` — one primary code period. A record spanning
-`N` code blocks therefore clears the detector at `10·log10(N)` dB less CN0, which is what
+`N` code periods therefore clears the detector at `10·log10(N)` dB less CN0, which is what
 the longer coherent integration genuinely buys: detectability is set by the
 post-integration SNR, not by CN0 on its own.
 
 Anchoring to the primary code period rather than to the bit period keeps
-`cn0_threshold` meaning exactly what it meant for one-block records (the default
+`cn0_threshold` meaning exactly what it meant for one-period records (the default
 tracking cadence), and needs no bit rate — so it is also defined for pilot signals,
-where `get_data_frequency` is 0 Hz.
+where `get_bit_rate` is 0 Hz.
 
 `coherence_limit` caps the credited `T`, and defaults to `Inf·s` — uncapped — because
 Tracking already bounds a record at the coherent limit itself: post-sync it integrates
-`clamp(preferred_num_code_blocks_to_integrate, 1, blocks_per_bit)` blocks, where a bit is
-the navigation-bit period as tracked, or the secondary-code period for a pilot. That bound
-is generous for a long overlay (GPS L1C-P's is 1800 blocks), so set `coherence_limit` when
-crediting a full bit is more than the loop should be trusted with.
+`clamp(preferred_num_code_periods_to_integrate, 1, code_periods_per_bit)` code periods,
+where a bit is the navigation-bit period as tracked, or the secondary-code period for a
+pilot. That bound is generous for a long overlay (GPS L1C-P's is 1800 code periods), so
+set `coherence_limit` when crediting a full bit is more than the loop should be trusted
+with.
 
-Note that Tracking's `preferred_num_code_blocks_to_integrate` defaults to 1 and this
-receiver never raises it, so every record is currently one code block and the credit is
+Note that Tracking's `preferred_num_code_periods_to_integrate` defaults to 1 and this
+receiver never raises it, so every record is currently one code period and the credit is
 exactly `cn0_threshold` — the `N > 1` behaviour above only engages once that is plumbed
 through.
 
 The estimate itself comes from Tracking's default CN0 estimator, the measured noise
-reference (`NoiseRefCN0Estimator`): each record's prompt power is divided by a noise density
-Tracking measures by despreading the signal's own code at a randomised phase, through the
-same correlator the satellites go through. Against an estimator that infers its floor from
-the prompts themselves, that is the better behaved statistic for the threshold:
+reference (`NoiseReferencedCN0Estimator`): each record's prompt power is divided by a noise
+density Tracking measures by despreading the signal's own code at a randomised phase,
+through the same correlator the satellites go through. Against an estimator that infers its
+floor from the prompts themselves, that is the better behaved statistic for the threshold:
 
-  - it has no noise-only floor to clear. The moment ratio manufactured signal power out of
-    noise, reporting a median of ~27.6 dB-Hz on pure noise, so a threshold below ~30 dB-Hz
-    could never trip and one at 30 dB-Hz was cleared by noise on ~19 % of records. The
-    noise reference's per-record terms average to about zero there — `-Inf dB-Hz` on about
-    half the realizations and single digits on the rest — so the out-of-lock dwell is spent
-    monotonically: a satellite that dies drops after exactly `out_of_lock_time_threshold`,
-    rather than the ~1.3× the detector used to take paying time back on the noise
-    realizations that cleared the threshold;
+  - it has no noise-only floor to clear. The moment ratio manufactures signal power out of
+    noise, reporting a median of ~24 dB-Hz on pure noise, so a 30 dB-Hz threshold is
+    cleared by noise on ~10 % of records. The noise reference's per-record terms average to
+    about zero there — `-Inf dB-Hz` on about half the realizations and single digits on the
+    rest — so the out-of-lock dwell is spent monotonically: a satellite that dies drops
+    after exactly `out_of_lock_time_threshold`, rather than later, paying time back on the
+    noise realizations that cleared the threshold;
   - it reads the true CN0 rather than a biased one, because the floor is measured instead of
     inferred from the same prompts. In the synthetic model the tests drive (a perfectly
     phase-locked prompt in unit-power noise) it lands within 0.1 dB of the truth from
-    25 dB-Hz up, where the moment ratio reads 2.9 dB high at 25 dB-Hz. A narrowband/wideband
+    25 dB-Hz up, where the moment ratio reads 1.4 dB high at 25 dB-Hz. A narrowband/wideband
     ratio, which sums ~5 ms of prompts coherently, charges the loop's residual phase noise
     to the signal: on the ION reference recording it reads a median 1.0 dB below the noise
     reference, and up to 2.4 dB below on the least steadily tracked satellite;
@@ -554,7 +554,7 @@ end
 function CodeLockDetector(;
     cn0_threshold = 30dBHz,
     # GPS L1 C/A's code period. The receiver passes the ranging signal's own period —
-    # see `primary_code_period` and the `ReceiverSatState` constructors.
+    # see GNSSSignals' `get_code_period` and the `ReceiverSatState` constructors.
     reference_integration_time = 1ms,
     coherence_limit = Inf * s,
     dwell_kwargs...,
@@ -680,11 +680,11 @@ set_out_of_lock(lock_detector::AbstractLockDetector) =
     CarrierLockDetector <: AbstractLockDetector
 
 Declares carrier lock while the satellite's carrier loop reports itself phase-locked
-(`TrackingLoops.phase_locked`), read off its Doppler-estimator state once per processing
-chunk. For a scalar loop that is the phase-lock indicator of its carrier-loop staging
-(`TrackingLoops.phase_lock_indicator`, an estimate of `cos 2φ` normalised by a noise-free
-estimate of the signal power) clearing 0.5, about 30° RMS phase error; in the vector loop it
-is the residual PLL's lock. TrackingLoops' `phase_locked` documents both. The receiver
+(TrackingLoops' `is_phase_locked`), read off its loop state once per processing chunk. For a
+scalar loop that is the phase-lock indicator of its carrier-loop staging
+(`get_phase_lock_indicator`, an estimate of `cos 2φ` normalised by a noise-free estimate of
+the signal power) clearing 0.5, about 30° RMS phase error; in the vector loop it is the
+residual PLL's lock. TrackingLoops' `is_phase_locked` documents both. The receiver
 recomputes nothing from the prompts, so its carrier lock and the loop's own staging answer
 the same question.
 
@@ -730,8 +730,8 @@ end
 """
     update(lock_detector::CarrierLockDetector, phase_locked, signal_duration)
 
-Judge one processing chunk on TrackingLoops' `phase_locked` of the satellite's
-Doppler-estimator state after it, and advance the dwell by `signal_duration`.
+Judge one processing chunk on TrackingLoops' `is_phase_locked` of the satellite's loop state
+after it, and advance the dwell by `signal_duration`.
 """
 update(lock_detector::CarrierLockDetector, phase_locked::Bool, signal_duration) =
     CarrierLockDetector(update(lock_detector.dwell, !phase_locked, signal_duration))

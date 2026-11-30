@@ -22,28 +22,14 @@ struct ObsEpochTiming
     propagation::Float64
 end
 
-"""
-    receive_time_of_week(time::TAITime, time_system) -> Float64
-
-The time of week of the solution epoch `time` on the count of `time_system`, to the
-precision of `time`. The whole weeks come off in integer seconds before any floating point:
-the absolute count, around 1.2e9 s, would leave a `Float64` only 0.2 µs — 70 m of
-pseudorange.
-"""
-function receive_time_of_week(time::TAITime, time_system)
-    origin = gps_time_origin()
-    mod(time.second - origin.second, SECONDS_PER_WEEK) +
-    (time.fraction - origin.fraction) +
-    time_scale_offset(time_system, GNSSSignals.GPST())
-end
 
 # The receiver time [s, on the run's sample grid] the solution's epoch was measured at: the
 # end of the chunk for the scalar PVT, which solves on the chunk it is handed, and the
-# navigation cycle's epoch for the vector loop, whose solution — the seed fix included — is
+# navigation update's epoch for the vector loop, whose solution — the seed fix included — is
 # dated on that grid.
-solution_runtime(::AbstractDopplerEstimator, runtime) = runtime
-function solution_runtime(estimator::VectorPLLAndDLL, runtime)
-    epoch = navigation_epoch(estimator)
+solution_runtime(::AbstractTrackingLoop, runtime) = runtime
+function solution_runtime(tracking_loop::VectorTrackingLoop, runtime)
+    epoch = get_navigation_elapsed_time(tracking_loop)
     isnothing(epoch) ? runtime : ustrip(s, epoch)
 end
 
@@ -63,13 +49,13 @@ function obs_epoch_timing(logger::RinexLogger, receiver_state)
         warn_interval_below_chunk(logger)
     pvt = receiver_state.pvt
     isnothing(pvt.time) && return nothing
-    isempty(pvt.sats) && return nothing
+    isempty(pvt.observations) && return nothing
     # The solution's epoch is the receive time it solved for, clock bias applied, where the
     # solver measured (see `solution_runtime`).
     if pvt.time != steering.last_pvt_time
         steering.last_pvt_time = pvt.time
         steering.solution_runtime =
-            solution_runtime(receiver_state.track_state.doppler_estimator, runtime)
+            solution_runtime(get_tracking_loop(receiver_state.track_state), runtime)
     end
     # The measurement instant: the end of this chunk, where every observable below is read.
     # The solution's epoch is carried there over the span of receiver time in between, which
@@ -77,15 +63,13 @@ function obs_epoch_timing(logger::RinexLogger, receiver_state)
     # (too few satellites) is not carried on for long.
     span = runtime - steering.solution_runtime
     span > steering.max_solution_age && return nothing
+    # The epoch's week and time of week on the file's time system, the whole weeks taken
+    # off in integer seconds (`get_time_of_week`): the absolute count, around 1.2e9 s, would
+    # leave a `Float64` only 0.2 µs, 70 m of pseudorange.
+    week = get_week(logger.time_system, pvt.time)
     receive_time =
-        receive_time_of_week(pvt.time, logger.time_system) +
-        span * (1 - pvt.relative_clock_drift)
-    # The week comes from the reported epoch, which needs only coarse precision for that:
-    # the absolute count minus the time of week is a whole number of weeks by construction.
-    # Counted from the time system's own origin, as the time of week is.
-    week =
-        round(Int, (gps_seconds(pvt.time) - receive_time) / SECONDS_PER_WEEK) -
-        week_offset(logger.time_system)
+        get_time_of_week(logger.time_system, pvt.time) +
+        span * (1 - relative_clock_drift(pvt))
     if receive_time >= SECONDS_PER_WEEK
         week += 1
         receive_time -= SECONDS_PER_WEEK
@@ -113,7 +97,7 @@ function obs_epoch_timing(logger::RinexLogger, receiver_state)
         week,
         time_of_week,
         receive_time,
-        week_difference(time_of_week, receive_time),
+        fold_week_crossover(time_of_week - receive_time),
     )
 end
 
@@ -140,16 +124,16 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
     satellites = Dict{Tuple{Char,Int},Vector{Pair{String,ObsValue}}}()
     # The satellites of the PVT solution are exactly those with a decoded time of week, and
     # so the only ones a transmit time — and hence a pseudorange — exists for.
-    for (group_key, prn) in keys(receiver_state.pvt.sats)
+    for (group_key, prn) in keys(receiver_state.pvt.observations)
         layout = get(logger.layouts, group_key, nothing)
         isnothing(layout) && continue
-        sat_state = get_sat_state(track_state, group_key, prn)
+        sat_state = get_tracked_sat(track_state, group_key, prn)
         decoder = receiver_state.receiver_sat_states[group_key][prn].decoder
         # Doppler on GNSS time, the receiver oscillator's common-mode offset removed, as the
         # epochs, pseudoranges and phases are.
         doppler =
             ustrip(Hz, get_carrier_doppler(sat_state)) +
-            receiver_state.pvt.relative_clock_drift * layout.center_frequency
+            relative_clock_drift(receiver_state.pvt) * layout.center_frequency
         # In dB-Hz, the unit of the S observable. An estimate that has not converged is not
         # finite, which RINEXParser writes blank.
         cn0 = ustrip(estimate_cn0(sat_state, RANGING_SIGNAL_INDEX))
@@ -159,7 +143,7 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
         # range to tens of metres.
         transmit_time =
             uncorrected_transmit_time(decoder, layout.signal, sat_state, logger.time_system)
-        range = week_difference(timing.receive_time, transmit_time) * SPEED_OF_LIGHT
+        range = fold_week_crossover(timing.receive_time - transmit_time) * SPEED_OF_LIGHT
         # Carried onto the steered epoch at its own rate, `-λ·f_d`.
         pseudorange = range - wavelength(layout) * doppler * propagation
 

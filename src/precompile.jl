@@ -24,11 +24,10 @@ end
         # Integer front end: the common live case, with the Int16 backend
         # `max_sample_amplitude` selects — one signal, then the two default constellations
         # in one band (the multi-system tracking state, decoder and PVT paths).
-        # Galileo E1B's CBOC replica needs at least twelve samples per chip, so
-        # that band is sampled at 24 chips per sample period.
+        # `GalileoE1B()` is the BOC(1,1) replica, which correlates at this rate.
         for (signals, sampling_freq, num_samples) in (
             (GPSL1CA(), 4e6Hz, 4000),
-            ((GPSL1CA(), GalileoE1B()), 24.552e6Hz, 24552),
+            ((GPSL1CA(), GalileoE1B()), 4e6Hz, 4000),
         )
             data = receive(
                 _precompile_noise_channel(Complex{Int16}, num_samples, 12),
@@ -50,9 +49,9 @@ end
             collect_data(data)
         end
         # Vector tracking on the integer front end: the receiver specialised on the
-        # vector estimator — its state, tracking pass, satellite updates and payload.
-        # Noise acquires no satellite, so no record reaches the estimator's own
-        # navigation engine; that compiles on the first tracked satellite.
+        # vector loop — its state, tracking pass, satellite updates and payload.
+        # Noise acquires no satellite, so no record reaches the vector loop's own
+        # navigation processor; that compiles on the first tracked satellite.
         data = receive(
             _precompile_noise_channel(Complex{Int16}, 4000, 12),
             GPSL1CA(),

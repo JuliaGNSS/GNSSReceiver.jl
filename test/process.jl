@@ -27,24 +27,17 @@
         acq_pfa = 1e-12,
     )
 
-    @test length(get_sat_states(next_receiver_state.track_state)) == 0
+    @test length(get_tracked_sats(next_receiver_state.track_state)) == 0
 
-    # Now seed one tracked satellite and confirm it survives a processing step.
-    # The sat must be built by `create_tracked_sat` — the receiver's canonical
-    # constructor that pinned the track state's satellite-slot type (for i > 1
-    # it injects the `EigenBeamformer` post-corr filter); a default `TrackedSat`
-    # would be rejected by `merge_sats` for its slot type.
-    track_state = merge_sats(
-        receiver_state.track_state,
-        key,
-        [GNSSReceiver.create_tracked_sat(
-            GNSSReceiver.tracking_signals(signal),
-            1,
-            0.0,
-            20.0u"Hz",
-            NumAnts(i),
-            receiver_state.track_state.doppler_estimator,
-        )],
+    # Now seed one tracked satellite and confirm it survives a processing step. It is
+    # built from the group's template, as acquisition hands satellites over, so for i > 1
+    # it carries the `EigenBeamformer` post-correlation filter.
+    track_state = add_satellite(
+        receiver_state.track_state;
+        prn = 1,
+        group_key = key,
+        code_phase = 0.0,
+        carrier_doppler = 20.0u"Hz",
     )
     receiver_sat_states =
         (; key => Dictionary([1], [GNSSReceiver.ReceiverSatState(signal, 1)]))
@@ -75,7 +68,7 @@
         acq_pfa = 1e-12,
     )
 
-    @test length(get_sat_states(next_receiver_state.track_state)) == 1
+    @test length(get_tracked_sats(next_receiver_state.track_state)) == 1
 end
 
 # A due scalar solve with fewer than four PVT-ready satellites returns the previous
@@ -92,9 +85,8 @@ end
     # No satellites are in lock, so nothing is PVT-ready and the previous solution
     # is returned as-is (same object). No solve has run yet, so the gate is open.
     pvt_out, last_time_pvt_ran = GNSSReceiver.update_navigation(
-        receiver_state.track_state.doppler_estimator,
+        get_tracking_loop(receiver_state.track_state),
         false,
-        (signal,),
         receiver_state.track_state,
         receiver_state.receiver_sat_states,
         pvt,
@@ -106,7 +98,7 @@ end
     @test last_time_pvt_ran == 1.0u"s"
 end
 
-# The scalar PVT cadence gate: a navigation cycle runs (advancing
+# The scalar PVT cadence gate: a scalar solve runs (advancing
 # `last_time_pvt_ran` to the current runtime) in the first chunk of each
 # `pvt_update_interval` epoch.
 @testset "process PVT cadence gate" begin
@@ -129,7 +121,7 @@ end
         base.acquisition_buffers,
         base.last_time_acquisition_ran,
         base.pvt,
-        base.navigation_cycle,
+        base.navigation_update_index,
         runtime,
         last_time_pvt_ran,
         base.code_lock_cn0_threshold,
@@ -147,8 +139,8 @@ end
     )
     @test closed.last_time_pvt_ran == 4.9u"s"
 
-    # Gate open: a new epoch began ⇒ a cycle runs and `last_time_pvt_ran` advances to
-    # runtime.
+    # Gate open: a new epoch began ⇒ a solve runs and `last_time_pvt_ran` advances
+    # to runtime.
     opened = GNSSReceiver.process(
         with_pvt_timing(5.0u"s", 4.9u"s"),
         acq_plans,
@@ -175,16 +167,15 @@ end
         num_samples_for_acquisition = 20000,
         num_ants = NumAnts(1),
     )
-    estimator = state.track_state.doppler_estimator
+    tracking_loop = get_tracking_loop(state.track_state)
     pvt = state.pvt
     runtime = 0.0u"s"
     last_time_pvt_ran = -Inf * u"s"
     solve_times = typeof(runtime)[]
     for _ in 1:1000
         pvt, solved_at = GNSSReceiver.update_navigation(
-            estimator,
+            tracking_loop,
             false,
-            (signal,),
             state.track_state,
             state.receiver_sat_states,
             pvt,
@@ -239,8 +230,8 @@ function out_of_lock_sat_state(signal, prn; time_out_of_lock = 0.0u"s")
     )
 end
 
-# A single-group track state with one satellite seeded through the receiver's
-# canonical constructor, so its slot type matches what `ReceiverState` pinned.
+# A single-group track state with one satellite seeded from the group's template, as
+# acquisition hands satellites over.
 function single_sat_track_state(signal, prn; num_ants = NumAnts(1))
     base = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -248,17 +239,12 @@ function single_sat_track_state(signal, prn; num_ants = NumAnts(1))
         num_samples_for_acquisition = 20000,
         num_ants,
     )
-    merge_sats(
-        base.track_state,
-        get_signal_id(signal),
-        [GNSSReceiver.create_tracked_sat(
-            GNSSReceiver.tracking_signals(signal),
-            prn,
-            0.0,
-            20.0u"Hz",
-            num_ants,
-            base.track_state.doppler_estimator,
-        )],
+    add_satellite(
+        base.track_state;
+        prn,
+        group_key = get_signal_id(signal),
+        code_phase = 0.0,
+        carrier_doppler = 20.0u"Hz",
     )
 end
 
@@ -383,17 +369,16 @@ end
     )
 end
 
-# The satellites `pvt_signal_groups` hands the solve for one GPS L1 C/A group.
+# The observations `pvt_signal_observations` hands the solve for one GPS L1 C/A group.
 pvt_group_sats(signal, sat_states, track_state, threshold) = collect(
-    GNSSReceiver.pvt_signal_groups(
-        (signal,),
+    GNSSReceiver.pvt_signal_observations(
         track_state,
         (; get_signal_id(signal) => sat_states),
         threshold,
-    )[get_signal_id(signal)].satellites,
+    )[get_signal_id(signal)],
 )
 
-@testset "pvt_signal_groups admits only ranging-ready satellites" begin
+@testset "pvt_signal_observations admits only ranging-ready satellites" begin
     signal = GPSL1CA()
     key = get_signal_id(signal)
     track_state = single_sat_track_state(signal, 5)
@@ -433,8 +418,8 @@ pvt_group_sats(signal, sat_states, track_state, threshold) = collect(
     )
     @test length(states) == 1
     # PVT is handed the ranging signal, and the satellite's own decoder and code phase.
-    @test states[1].system == GNSSReceiver.ranging_signal(signal)
-    @test states[1].code_phase == get_code_phase(get_sat_state(track_state, key, 5))
+    @test states[1].signal == GNSSReceiver.ranging_signal(signal)
+    @test states[1].code_phase == get_code_phase(get_tracked_sat(track_state, key, 5))
     @test states[1].decoder === ready.decoder
 
     # The gate is not the time gate in disguise: readiness alone does not admit a satellite
@@ -536,7 +521,7 @@ end
     receiver_sat_states = (; key => Dictionary([5], [out_of_lock_sat_state(signal, 5)]))
 
     pruned = GNSSReceiver.remove_lost_satellites(receiver_sat_states, track_state)
-    @test length(get_sat_states(pruned)) == 0
+    @test length(get_tracked_sats(pruned)) == 0
 end
 
 @testset "update_all_receiver_sat_states advances out-of-lock timer" begin
@@ -558,7 +543,7 @@ end
 @testset "update_all_receiver_sat_states reads TrackingLoops' phase lock" begin
     # The carrier detector judges the carrier loop's own phase-lock verdict rather than
     # recomputing one from the prompts, so after every chunk it has to be exactly the
-    # previous detector advanced by the tracked satellite's `phase_locked`. Noise only,
+    # previous detector advanced by the tracked satellite's `is_phase_locked`. Noise only,
     # which leaves the satellite in lock through the code detector's warm-up and dwell; 40
     # chunks of 4 ms run past the indicator's 100 ms time constant.
     signal = GPSL1CA()
@@ -573,10 +558,8 @@ end
     rng = Random.Xoshiro(1)
     for _ = 1:40
         measurement = randn(rng, ComplexF64, num_samples)
-        band_measurements = NamedTuple{(bk,)}((
-            Tracking.BandMeasurement(measurement, sampling_freq, 0.0u"Hz"),
-        ))
-        track_state = track!(band_measurements, track_state)
+        band_samples = NamedTuple{(bk,)}((BandSamples(measurement, sampling_freq),))
+        track_state = track!(band_samples, track_state)
         previous_detector = carrier_detector_of(receiver_sat_states)
         receiver_sat_states = GNSSReceiver.update_all_receiver_sat_states(
             receiver_sat_states,
@@ -585,54 +568,52 @@ end
             num_samples / sampling_freq,
         )
         @test GNSSReceiver.is_in_lock(receiver_sat_states[key][5])
-        doppler_estimator_state =
-            get_doppler_estimator_state(get_sat_state(track_state, key, 5))
+        loop_state = get_loop_state(get_tracked_sat(track_state, key, 5))
         @test carrier_detector_of(receiver_sat_states) == GNSSReceiver.update(
             previous_detector,
-            TrackingLoops.phase_locked(doppler_estimator_state),
+            is_phase_locked(loop_state),
             num_samples / sampling_freq,
         )
     end
 end
 
-@testset "tracked_sat_from_acq builds a matching tracked-sat slot ($i antennas)" for i in [1, 4]
+# An acquisition result handed over through the receiver lands in the track state's slot,
+# built from the group's template: for multiple antennas that includes the
+# `EigenBeamformer` post-correlation filter.
+@testset "acquisition hands a satellite over to tracking ($i antennas)" for i in [1, 4]
     signal = GPSL1CA()
-    num_ants = NumAnts(i)
-    empty_track_state =
-        GNSSReceiver.ReceiverState(
-            ComplexF64,
-            signal;
-            num_samples_for_acquisition = 20000,
-            num_ants,
-        ).track_state
-    acq = Acquisition.AcquisitionResults(
+    key = get_signal_id(signal)
+    base = GNSSReceiver.ReceiverState(
+        ComplexF64,
+        signal;
+        num_samples_for_acquisition = 20000,
+        num_ants = NumAnts(i),
+    )
+    acq = Acquisition.AcquisitionResults(;
         signal,
-        5,
-        5e6u"Hz",
-        100.0u"Hz",
-        10.0,
-        nothing,
-        45.0,
-        1.0,
-        20.0,
-        1,
-        nothing,
-        (-5000.0:1000.0:5000.0)u"Hz",
-        1,
-        5000,
-        1,
+        prn = 5,
+        sampling_frequency = 5e6u"Hz",
+        carrier_doppler = 100.0u"Hz",
+        code_phase = 10.0,
+        cn0 = 45.0u"dBHz",
+        noise_power = 1.0,
+        peak_to_noise_ratio = 1000.0,
+        doppler_bins = (-5000.0:1000.0:5000.0)u"Hz",
     )
-    tracked_sat = GNSSReceiver.tracked_sat_from_acq(
-        acq,
-        GNSSReceiver.tracking_signals(signal),
-        num_ants,
-        empty_track_state.doppler_estimator,
+    track_state, _, acquired = GNSSReceiver.update_states_from_acquisition_results(
+        [acq],
+        1e-4,
+        nothing,
+        base.track_state,
+        base.receiver_sat_states[key],
+        signal,
     )
-    # Built with the same slot type the track state pins (for multiple antennas that
-    # includes the `EigenBeamformer` post-corr filter), so `merge_sats` accepts it.
-    @test tracked_sat isa eltype(get_sat_states(empty_track_state))
-    merged = merge_sats(empty_track_state, get_signal_id(signal), [tracked_sat])
-    @test length(get_sat_states(merged)) == 1
+    @test acquired == [5]
+    sat = get_tracked_sat(track_state, key, 5)
+    @test get_code_phase(sat) == 10.0
+    @test get_carrier_doppler(sat) == 100.0u"Hz"
+    @test Tracking.get_post_corr_filter(sat, 1) isa
+          (i == 1 ? TrackingLoops.DefaultPostCorrFilter : GNSSReceiver.EigenBeamformer{i})
 end
 
 # The code-lock threshold is set once, on the state: `process` carries it from chunk to
@@ -659,22 +640,16 @@ end
     )
     @test next_receiver_state.code_lock_cn0_threshold == 25.0u"dBHz"
 
-    acq = Acquisition.AcquisitionResults(
+    acq = Acquisition.AcquisitionResults(;
         signal,
-        5,
-        5e6u"Hz",
-        100.0u"Hz",
-        10.0,
-        nothing,
-        45.0,
-        1.0,
-        1000.0,
-        1,
-        nothing,
-        (-5000.0:1000.0:5000.0)u"Hz",
-        1,
-        5000,
-        1,
+        prn = 5,
+        sampling_frequency = 5e6u"Hz",
+        carrier_doppler = 100.0u"Hz",
+        code_phase = 10.0,
+        cn0 = 45.0u"dBHz",
+        noise_power = 1.0,
+        peak_to_noise_ratio = 1000.0,
+        doppler_bins = (-5000.0:1000.0:5000.0)u"Hz",
     )
     _, receiver_sat_states, _ = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
@@ -683,19 +658,16 @@ end
         next_receiver_state.track_state,
         next_receiver_state.receiver_sat_states[key],
         signal,
-        NumAnts(1),
     )
     @test receiver_sat_states[5].code_lock_detector.cn0_threshold == 25.0u"dBHz"
 end
 
 @testset "update_states_from_acquisition_results is a no-op without detections" begin
     signal = GPSL1CA()
-    num_ants = NumAnts(1)
     base = GNSSReceiver.ReceiverState(
         ComplexF64,
         signal;
         num_samples_for_acquisition = 20000,
-        num_ants,
     )
     empty_track_state = base.track_state
     empty_receiver_sat_states = base.receiver_sat_states[get_signal_id(signal)]
@@ -710,7 +682,6 @@ end
         empty_track_state,
         empty_receiver_sat_states,
         signal,
-        num_ants,
     )
     @test ts === empty_track_state
     @test rss === empty_receiver_sat_states
@@ -719,7 +690,6 @@ end
 
 @testset "try_to_reacquire_lost_satellites counts failed reacquisitions" begin
     signal = GPSL1CA()
-    num_ants = NumAnts(1)
     sampling_freq = 5e6Hz
     acq_plan = plan_acquire(signal, float(sampling_freq), collect(1:32))
 
@@ -750,7 +720,6 @@ end
         0.0u"Hz",
         1e-4,
         nothing,
-        num_ants,
         20000,
         true,
     )

@@ -65,6 +65,10 @@ end
 # fallback).
 using Tachikoma: Rect, Buffer, Frame, GraphicsRegion, ColorRGBA, buffer_to_text
 
+# TrackingLoops' status of a vector loop that is, or is not yet, closing the loops.
+vector_tracking_status(active) =
+    @set TrackingLoops.VectorTrackingStatus().vector_tracking_active = active
+
 function render_gui_text(model; width = 140, height = 50)
     area = Rect(1, 1, width, height)
     buf = Buffer(area)
@@ -96,12 +100,12 @@ function fixed_gui_data(; runtime = 10.0u"s", pvt_fresh = true)
             velocity = ECEF(2.0e6, 2.9e5, 1.9e6),
             time = TAITime(TAIEpoch(2022, 10, 8)),
             dop = DOP(1.0, 1.0, 1.0, 1.0, 1.0),
-            sats = Dictionary(
+            observations = Dictionary(
                 sat_keys,
                 [
-                    SatInfo(
+                    ObservationResiduals(
                         ECEF(5e6 + 1e5 * i, 3e6 - 1e5 * i, 1e6 + 2e5 * i),
-                        0.0,
+                        0.0u"s",
                         0.0u"m",
                         0.0u"m/s",
                     ) for i in eachindex(sat_keys)
@@ -228,14 +232,14 @@ end
     @test !occursin("VT ", header(nothing))
 
     # Armed (enabled but the filter has not taken over yet): "VT armed", no member count.
-    out = header(GNSSReceiver.VTStatus(false))
+    out = header(vector_tracking_status(false))
     @test occursin("VT armed", out)
     @test !occursin("VT running", out)
 
-    # Running: "VT running (measured/loop sats)". The measured count comes from `pvt.sats` —
-    # empty in this fixture — so the badge must not report the loop size alone, which would
-    # claim satellites the solution did not use.
-    out = header(GNSSReceiver.VTStatus(true))
+    # Running: "VT running (measured/loop sats)". The measured count comes from
+    # `pvt.observations` — empty in this fixture — so the badge must not report the loop
+    # size alone, which would claim satellites the solution did not use.
+    out = header(vector_tracking_status(true))
     @test occursin("VT running", out) && occursin("0/6 sats", out)
 end
 
@@ -251,10 +255,11 @@ end
         (:GPSL1CA, 9) => GNSSReceiver.SatelliteDataOfInterest(44.0dBHz, z, true, false),
         (:GPSL1CA, 12) => GNSSReceiver.SatelliteDataOfInterest(42.0dBHz, z, true, false),
     ))
-    # `pvt.sats` — the satellites that determined the fix — is a different set from the loop.
-    info() = SatInfo(ECEF(5e6, 3e6, 1e6), 0.0, 0.0u"m", 0.0u"m/s")
+    # `pvt.observations` — the satellites that determined the fix — is a different set from
+    # the loop.
+    info() = ObservationResiduals(ECEF(5e6, 3e6, 1e6), 0.0u"s", 0.0u"m", 0.0u"m/s")
     pvt = PVTSolution(;
-        sats = Dictionary([(:GPSL1CA, 3), (:GPSL1CA, 9)], [info(), info()]),
+        observations = Dictionary([(:GPSL1CA, 3), (:GPSL1CA, 9)], [info(), info()]),
     )
     render_vt(vt; solution = pvt) = render_gui_text(
         gui_model(GNSSReceiver.GUIData(sats, solution, 5.0u"s", true, vt)),
@@ -262,7 +267,7 @@ end
 
     # VT running: a marker per membership, each right after the PRN with no space before it,
     # and the legend rides in the title.
-    out = render_vt(GNSSReceiver.VTStatus(true))
+    out = render_vt(vector_tracking_status(true))
     @test occursin("G03* L1", out)       # loop and fix
     @test occursin("G05∘ L1", out)       # loop only — coasted through this update
     @test occursin("G09· L1", out)       # fix only — not vector-steered
@@ -461,11 +466,10 @@ end
         PVTSolution(;
             position = ECEF(4.0e6, 3.9e5, 4.9e6),
             velocity = ECEF(2.0e6, 2.9e5, 1.9e6),
-            time_correction = 4.5e6u"m",
             time = TAITime(TAIEpoch(2022, 10, 8)),
-            relative_clock_drift = 0.1e-6,
+            clock_drift = 30.0u"m/s",
             dop = DOP(1.0, 1.0, 1.0, 1.0, 1.0),
-            sats = Dictionary(
+            observations = Dictionary(
                 [
                     (:GPSL1CA, 3),
                     (:GPSL1CA, 12),
@@ -473,10 +477,10 @@ end
                     (:GPSL1CA, 10),
                 ],
                 [
-                    SatInfo(ECEF(5e6, 3e6, 1e6), 0.0, 0.0u"m", 0.0u"m/s"),
-                    SatInfo(ECEF(3e6, 3e6, 2e6), 0.0, 0.0u"m", 0.0u"m/s"),
-                    SatInfo(ECEF(2e6, 5e6, 1e6), 0.0, 0.0u"m", 0.0u"m/s"),
-                    SatInfo(ECEF(3e6, 1e6, 1e6), 0.0, 0.0u"m", 0.0u"m/s"),
+                    ObservationResiduals(ECEF(5e6, 3e6, 1e6), 0.0u"s", 0.0u"m", 0.0u"m/s"),
+                    ObservationResiduals(ECEF(3e6, 3e6, 2e6), 0.0u"s", 0.0u"m", 0.0u"m/s"),
+                    ObservationResiduals(ECEF(2e6, 5e6, 1e6), 0.0u"s", 0.0u"m", 0.0u"m/s"),
+                    ObservationResiduals(ECEF(3e6, 1e6, 1e6), 0.0u"s", 0.0u"m", 0.0u"m/s"),
                 ],
             ),
         ),
@@ -618,17 +622,21 @@ end
     ]
     sat_positions = [ECEF(5e6 + 1e5 * i, 3e6 - 1e5 * i, 1e6 + 2e5 * i) for i in eachindex(keys_)]
     # All residuals 2.0 m ⇒ overall and per-signal RMS are exactly 2.0 m.
-    sats = Dictionary(keys_, [SatInfo(p, 0.0, 2.0u"m", 0.0u"m/s") for p in sat_positions])
+    observations = Dictionary(
+        keys_,
+        [ObservationResiduals(p, 0.0u"s", 2.0u"m", 0.0u"m/s") for p in sat_positions],
+    )
 
     pvt = PVTSolution(;
         position = ECEF(4.0e6, 3.9e5, 4.9e6),
         time = TAITime(TAIEpoch(2022, 10, 8)),
-        dop = DOP(2.5, 2.1, 1.3, 1.6, 0.9),
-        sats,
+        dop = DOP(2.5, 2.1, 1.6, 1.3, 0.9),
+        observations,
         reference_system = GPST(),
-        inter_system_biases = Dict{SupportedTimeSystem,typeof(1.0u"m")}(GST() => 12.34u"m"),
+        inter_system_biases =
+            Dictionary{SupportedTimeSystem,typeof(1.0u"m")}([GST()], [12.34u"m"]),
         inter_frequency_biases =
-            Dict{Symbol,InterFrequencyBias}(:L5 => InterFrequencyBias(5.67u"m", :L1)),
+            Dictionary([:L5], [InterFrequencyBias(5.67u"m", :L1)]),
     )
 
     gd = GNSSReceiver.GUIData(
@@ -643,6 +651,7 @@ end
 
     @test occursin("run time", out) && occursin("42.0 s", out)
     @test occursin("DOP", out) && occursin("2.5", out)          # GDOP
+    @test occursin("HDOP: 1.6", out) && occursin("VDOP: 1.3", out)
     @test occursin("Inter-system biases", out) && occursin("GST", out) && occursin("12.34", out)
     # Inter-frequency bias names its reference band explicitly ("L5 (vs L1)").
     @test occursin("Inter-frequency biases", out) && occursin("L5", out) && occursin("5.67", out)
@@ -718,8 +727,6 @@ end
 
     # Bars are ordered by constellation, then PRN, then signal — the signal rank being
     # each signal's position in `DISPLAYED_SIGNALS` (ascending band, data before pilot).
-    # A BOC(1,1) approximation ranks with the E1 signal it stands in for, so it sorts
-    # before E5a rather than after everything known.
     # BeiDou sorts after Galileo, its legacy B1I before B1C on the other B1 carrier.
     keys_ = [
         (:BeiDouB1C_D, 5),
@@ -731,14 +738,14 @@ end
         (:BeiDouB1I, 5),
         (:GPSL1CA, 3),
         (:GalileoE5bI, 5),
-        (:GalileoE1B_BOC11, 5),
+        (:GalileoE1C, 5),
     ]
     @test sort(keys_; by = GNSSReceiver.sat_sort_key) == [
         (:GPSL1CA, 3),
         (:GPSL1CA, 5),
         (:GPSL5I, 5),
         (:GalileoE1B, 5),
-        (:GalileoE1B_BOC11, 5),
+        (:GalileoE1C, 5),
         (:GalileoE5aI, 5),
         (:GalileoE5bI, 5),
         (:GalileoE6B, 5),
@@ -763,7 +770,7 @@ end
     # BeiDou and Galileo bands interleave with the GPS ones rather than following them.
     rank(B) = GNSSReceiver.BAND_ORDER[get_band_id(B)]
     @test rank(L1) < rank(L2) < rank(L5)
-    @test rank(L1) < rank(B1I) < rank(E6) < rank(B3I) < rank(L2) < rank(E5b) < rank(L5)
+    @test rank(L1) < rank(B1I) < rank(E6) < rank(B3) < rank(L2) < rank(E5b) < rank(L5)
     # Every displayed band is ranked exactly once, whatever order the tuple lists them in.
     @test length(GNSSReceiver.BAND_ORDER) == length(GNSSReceiver.DISPLAYED_BANDS)
     # A band we don't rank still prints, by its id.
@@ -781,9 +788,9 @@ end
     pvt = PVTSolution(;
         reference_system = GST(),
         inter_system_biases =
-            Dict{SupportedTimeSystem,typeof(1.0u"m")}(GPST() => -12.34u"m"),
+            Dictionary{SupportedTimeSystem,typeof(1.0u"m")}([GPST()], [-12.34u"m"]),
         inter_frequency_biases =
-            Dict{Symbol,InterFrequencyBias}(:L5 => InterFrequencyBias(5.67u"m", :L1)),
+            Dictionary([:L5], [InterFrequencyBias(5.67u"m", :L1)]),
     )
     lines = GNSSReceiver.pvt_details_lines(pvt)
     # Anchor and rows both use `get_time_system_id`. The heading is then exactly the 30
@@ -794,4 +801,29 @@ end
     @test "  GST: 12.34 m" in lines
     # Bands are named through `get_band_name`.
     @test "  L5 (vs L1): 5.67 m" in lines
+end
+
+@testset "PVT diagnostics count an inter-system bias taken from a broadcast offset" begin
+    # GPS on L1 only and Galileo on E5a only: the satellites cannot separate the Galileo
+    # clock from the L5 inter-frequency bias, so the fix ties the clocks with the GGTO. The
+    # six measurements then fit 3 + 1 clock + 1 IFB = 5 unknowns, one to spare.
+    keys_ = [
+        [(:GPSL1CA, prn) for prn in (3, 9, 12, 23)]
+        [(:GalileoE5aI, 4), (:GalileoE5aI, 19)]
+    ]
+    info = ObservationResiduals(ECEF(5e6, 3e6, 1e6), 0.0u"s", 0.2u"m", 0.0u"m/s")
+    tied(applied) = PVTSolution(;
+        reference_system = GPST(),
+        inter_system_biases = Dictionary{SupportedTimeSystem,typeof(1.0u"m")}(
+            [GST()],
+            [-12.34u"m"],
+        ),
+        applied_broadcast_inter_system_biases = applied,
+        inter_frequency_biases = Dictionary([:L5], [InterFrequencyBias(5.67u"m", :L1)]),
+        observations = Dictionary(keys_, fill(info, length(keys_))),
+    )
+    ggto = PositionVelocityTime.BroadcastInterSystemBias(GST(), GPST(), -12.34u"m")
+    @test "  (insufficient redundancy)" ∉ GNSSReceiver.pvt_details_lines(tied([ggto]))
+    # Estimated rather than taken from the GGTO, the Galileo clock is a sixth unknown.
+    @test "  (insufficient redundancy)" in GNSSReceiver.pvt_details_lines(tied([]))
 end

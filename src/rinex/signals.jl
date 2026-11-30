@@ -52,12 +52,9 @@ struct RinexSignalLayout
     # advances at `carrier_doppler + interm_freq`, so the IF ramp has to come back out to
     # leave the Doppler-only phase RINEX wants.
     intermediate_frequency::Float64
-    # Index of the data signal among the group's tracked signals: its bit buffer and the
-    # decoder fed from it resolve the Costas half-cycle of the carrier phase.
+    # Index of the data signal among the group's tracked signals: its bit synchronizer and
+    # the decoder fed from it resolve the Costas half-cycle of the carrier phase.
     data_index::Int
-    # Sampling frequency of this signal's band, with its unit, as reading the vector loop's
-    # carrier phase correction takes it (`get_carrier_phase_correction`).
-    sampling_frequency::typeof(1.0Hz)
     # The correction [cycles] that aligns the phase with its band's reference signal,
     # `nothing` where it needs none (`rinex_phase_shift`).
     phase_shift::Union{Nothing,Float64}
@@ -69,7 +66,7 @@ rinex_phase_shifts(layouts) = sort!(
         PhaseShift(layout.satellite_system, layout.codes.L, layout.phase_shift) for
         layout in values(layouts) if !isnothing(layout.phase_shift)
     );
-    by = shift -> (shift.system, shift.code),
+    by = shift -> (shift.satellite_system, shift.code),
 )
 
 # Metres per cycle of a signal's carrier — what converts between the range and phase
@@ -94,15 +91,15 @@ end
 
 # Build the observation-header layout for every configured signal: the header's `obs_codes`
 # (RINEXParser's `observation_codes` of the ranging signals, in band and signal order) plus
-# the per-group [`RinexSignalLayout`](@ref). Every band is sampled at `sampling_freq`.
-function rinex_layout(band_signals::Tuple, interm_freqs::Tuple, sampling_freq)
+# the per-group [`RinexSignalLayout`](@ref).
+function rinex_layout(band_signals::Tuple, interm_freqs::Tuple)
     ranging_signals = AbstractGNSSSignal[]
     layouts = Dict{Symbol,RinexSignalLayout}()
     for (signals, interm_freq) in zip(band_signals, interm_freqs)
         for signal in signals
             # We range on the ranging signal (the pilot of a `CombinedSignal`), so that is
             # the signal the observables belong to — and its id is the group key that
-            # addresses the satellite in `track_state` and in `pvt.sats`.
+            # addresses the satellite in `track_state` and in `pvt.observations`.
             ranging = ranging_signal(signal)
             codes = ranging_obs_codes(ranging)
             satellite_system = RINEXParser.satellite_system(ranging)
@@ -128,7 +125,6 @@ function rinex_layout(band_signals::Tuple, interm_freqs::Tuple, sampling_freq)
                 ustrip(Hz, get_center_frequency(ranging)),
                 ustrip(Hz, interm_freq),
                 data_signal_index(signal),
-                float(sampling_freq),
                 rinex_phase_shift(satellite_system, codes.L),
             )
         end

@@ -9,9 +9,9 @@ Throughout, `receive`'s second argument names the signals to receive: a GNSS sig
 share one RF band (e.g. `(GPSL1CA(), GalileoE1B())`) — every constellation in the tuple is
 acquired, tracked and decoded and all are fused into a single multi-GNSS PVT solution. The
 examples below use a single signal; see [Acquisition & Tracking Parameters](@ref) for the
-multi-constellation and multi-band forms. Note that the full-CBOC `GalileoE1B()` needs a
-sampling frequency above ~12.3 MHz — at lower rates use its BOC(1,1) approximation
-`GalileoE1B_BOC11()` (details on the parameters page).
+multi-constellation and multi-band forms. Note that `GalileoE1B()` builds the BOC(1,1)
+replica, which correlates at low sampling frequencies; the full CBOC signal,
+`GalileoE1B(CBOC)`, needs one above ~12.3 MHz (details on the parameters page).
 
 ## The pipeline in one picture
 
@@ -33,7 +33,8 @@ processes samples as they arrive. A data-channel snapshot carries:
   `(signal_id, prn)` (e.g. `(:GPSL1CA, 5)`), to its
   [`SatelliteDataOfInterest`](@ref GNSSReceiver.SatelliteDataOfInterest) (carrier-to-noise
   ratio, prompt correlator value, health flag). Keying by `(signal_id, prn)` lets the same
-  PRN appear on several constellations or bands without colliding, and matches `pvt.sats`;
+  PRN appear on several constellations or bands without colliding, and matches
+  `pvt.observations`;
 - `pvt` — the current PVT solution (position, velocity, time, DOP, …);
 - `runtime` — the elapsed *signal* time.
 
@@ -78,7 +79,7 @@ To record raw samples now and process them later, use [`gnss_write_to_file`](@re
 
 If your recording already holds samples you can read with [`read_files`](@ref), pass one
 path per antenna channel. Read them as `ComplexF32` so the default
-`CPUThreadedDownconvertAndCorrelator()` handles them with no extra configuration:
+`CPUDownconvertAndCorrelator(; threaded = true)` handles them with no extra configuration:
 
 ```julia
 using GNSSReceiver, GNSSSignals, Tracking, Unitful
@@ -107,7 +108,7 @@ GNSSReceiver.gui(gui_channel)      # watch the GUI update live
 
 !!! note "Sample element type and the correlator backend"
     `receive` picks its downconvert-and-correlator from the default
-    `CPUThreadedDownconvertAndCorrelator()`, which works with float samples (e.g.
+    `CPUDownconvertAndCorrelator(; threaded = true)`, which works with float samples (e.g.
     `ComplexF32`). If a recording is stored in an integer type such as `Complex{Int16}`,
     read it as `ComplexF32` (`read_files(...; type = ComplexF32)` above) — no per-front-end
     full-scale value is needed.

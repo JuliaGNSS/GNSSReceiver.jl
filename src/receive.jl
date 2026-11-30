@@ -9,10 +9,11 @@ vector-tracking navigation filter (`vector_controlled`; always `false` when VT i
 whether those loops have settled enough to range on (`is_ranging_ready`) and whether the
 lock detectors currently declare it locked (`is_in_lock`).
 
-Loop membership is not the same as having determined the solution: a member coasting
-through an obscuration stays `vector_controlled` and keeps being steered by the filter, but
-withholds its discriminators. Which satellites were *measured* is `pvt.sats`, under vector
-and scalar tracking alike — see [`VTStatus`](@ref) for the coasted ones.
+Loop membership is not the same as having determined the solution: a member coasting through
+an obscuration stays `vector_controlled` and keeps being steered by the filter, but
+withholds its discriminators. Which satellites were *measured* is `pvt.observations`, under
+vector and scalar tracking alike — see [`ReceiverDataOfInterest`](@ref)'s
+`vector_tracking_members` for the coasted ones.
 
 `is_healthy` and `is_ranging_ready` are independent, and neither implies the other:
 `is_healthy` is what the *satellite* says about itself in its navigation message, while
@@ -113,87 +114,66 @@ SatelliteDataOfInterest{P}(
     )
 
 """
-    VTStatus
-
-Condensed vector-tracking status carried alongside a receiver snapshot. A `nothing` in
-place of a `VTStatus` means vector tracking is disabled (pure scalar tracking).
-
-# Fields
-- `running::Bool`: whether the navigation filter is currently closing the tracking loops.
-  It starts with the first scalar fix and falls back on prolonged measurement starvation.
-- `vector_tracking_members::Dictionary{Tuple{Symbol,Int},SatInfo}`: every member of the loop
-  as of the filter's latest update, keyed exactly as `pvt.sats` is, each with the position,
-  transmit time and post-fit residuals that update produced for it. Empty while the scalar
-  solve is in control (nothing was filtered), so it never carries a stale report.
-- `position_std`, `clock_std`: the filter's own uncertainty in its position (the root sum of
-  the three position variances) and in the reported clock bias. `NaN * m` while the filter
-  is not running. This is what `pvt.dop` cannot say: DOP is the *geometry* of the satellites
-  that were measured, and it is `nothing` altogether on an epoch carried by the dynamics —
-  where these two are the only quality figures left.
-- `time_with_insufficient_meas`: how long the filter has been coasting on epochs it could
-  not solve, counted against `NavigationFilterConfig`'s `insufficient_meas_timeout`, at
-  which point vector tracking is abandoned. Nonzero means the loop is on its way out; it is paid back
-  down (at half rate) by solvable epochs.
-
-`pvt.sats` holds the members the update actually *measured*; `vector_tracking_members` holds
-those and the coasted ones together, so `setdiff(keys(vector_tracking_members),
-keys(pvt.sats))` is what the filter predicted through an obscuration. A coasted member's
-residual is the divergence indicator: it reduces to the code discriminator for a
-well-steered member and grows without bound for one drifting away, which is why it is
-reported rather than dropped.
-
-Current loop *membership* is not carried here: it is the `vector_controlled` flags of the
-snapshot's `sat_data`, and it describes a different instant than `vector_tracking_members`
-does — a satellite that has just joined the loop is flagged but has no entry yet, while one
-released during the latest update still has its entry (with the residual that explains the
-release) but is no longer flagged. Count the flags where you need the size of the loop.
-"""
-struct VTStatus
-    running::Bool
-    vector_tracking_members::Dictionary{Tuple{Symbol,Int},SatInfo}
-    position_std::typeof(1.0m)
-    clock_std::typeof(1.0m)
-    time_with_insufficient_meas::typeof(1.0s)
-end
-
-# Convenience: a status carrying only the loop state — no per-member report and no
-# uncertainties, as a filter that has not updated yet has neither.
-VTStatus(running) =
-    VTStatus(running, Dictionary{Tuple{Symbol,Int},SatInfo}(), NaN * m, NaN * m, 0.0s)
-
-"""
     ReceiverDataOfInterest
 
 Snapshot of the receiver after a processed chunk: `sat_data` maps each tracked satellite
-to its [`SatelliteDataOfInterest`](@ref), `pvt` is the current PVT solution, `runtime`
-is the elapsed signal time and `vt` is the [`VTStatus`](@ref) (or `nothing` when vector
-tracking is disabled). This is the element type produced by [`receive`](@ref).
+to its [`SatelliteDataOfInterest`](@ref), `pvt` is the current PVT solution and `runtime`
+is the elapsed signal time. This is the element type produced by [`receive`](@ref).
+
+`vector_tracking_status` is what the vector loop's latest navigation update did, as
+TrackingLoops' `get_navigation_status` reports it (its `VectorTrackingStatus`: whether
+vector tracking is active, the filter's position and clock-bias uncertainty, how long it has
+coasted on epochs it could not solve, and the update's events), or `nothing` when vector
+tracking is disabled. The uncertainties are what `pvt.dop` cannot say: DOP is the
+*geometry* of the satellites that were measured, and it is `nothing` altogether on an epoch
+carried by the dynamics — where they are the only quality figures left.
+
+`vector_tracking_members` holds every member of the vector loop as of the filter's latest
+update, keyed exactly as `pvt.observations` is, each with the position, transmit time and
+post-fit residuals that update produced for it. It is empty under scalar tracking and while
+the scalar solve is in control, so it never carries a stale report. `pvt.observations`
+holds the members the update actually *measured*, so
+`setdiff(keys(vector_tracking_members), keys(pvt.observations))` is what the filter
+predicted through an obscuration. A coasted member's residual is the divergence indicator:
+it reduces to the code discriminator for a well-steered member and grows without bound for
+one drifting away, which is why it is reported rather than dropped.
+
+Current loop *membership* is not carried here: it is the `vector_controlled` flags of
+`sat_data`, and it describes a different instant than `vector_tracking_members` does — a
+satellite that has just joined the loop is flagged but has no entry yet, while one released
+during the latest update still has its entry (with the residual that explains the release)
+but is no longer flagged. Count the flags where you need the size of the loop.
 
 `sat_data` is a `Dictionaries.Dictionary` keyed by
 `(signal_id, prn)` — the ranging signal's id and PRN — so the same PRN can appear on
-several constellations and bands without colliding, and the key matches `pvt.sats`
+several constellations and bands without colliding, and the key matches `pvt.observations`
 (which `PositionVelocityTime` keys by the same ranging signal).
 """
 struct ReceiverDataOfInterest{S<:SatelliteDataOfInterest}
     sat_data::Dictionary{Tuple{Symbol,Int},S}
     pvt::PVTSolution
     runtime::typeof(1.0s)
-    vt::Union{Nothing,VTStatus}
+    vector_tracking_status::Union{Nothing,VectorTrackingStatus}
+    vector_tracking_members::Dictionary{Tuple{Symbol,Int},ObservationResiduals}
 end
 
-# A snapshot without a VT status: vector tracking disabled.
+# A snapshot without vector tracking.
 ReceiverDataOfInterest(
     sat_data::Dictionary{Tuple{Symbol,Int},S},
     pvt,
     runtime,
-) where {S<:SatelliteDataOfInterest} =
-    ReceiverDataOfInterest{S}(sat_data, pvt, runtime, nothing)
+) where {S<:SatelliteDataOfInterest} = ReceiverDataOfInterest{S}(sat_data, pvt, runtime)
 ReceiverDataOfInterest{S}(
     sat_data,
     pvt,
     runtime,
-) where {S<:SatelliteDataOfInterest} =
-    ReceiverDataOfInterest{S}(sat_data, pvt, runtime, nothing)
+) where {S<:SatelliteDataOfInterest} = ReceiverDataOfInterest{S}(
+    sat_data,
+    pvt,
+    runtime,
+    nothing,
+    Dictionary{Tuple{Symbol,Int},ObservationResiduals}(),
+)
 
 is_sat_healthy_at(sat_state_dict, prn) =
     haskey(sat_state_dict, prn) && is_sat_healthy(sat_state_dict[prn].decoder)
@@ -221,7 +201,7 @@ is_sat_in_lock_at(sat_state_dict, prn) =
 # Prompt correlator value of a satellite's ranging signal (the pilot, for a combined
 # signal) — the quantity `SatelliteDataOfInterest` reports.
 _ranging_prompt(sat_state) =
-    get_prompt(get_last_fully_integrated_correlator(sat_state, RANGING_SIGNAL_INDEX))
+    get_prompt(get_last_correlator_bank(sat_state, RANGING_SIGNAL_INDEX))
 
 # Concrete `SatelliteDataOfInterest` element type for `build_sat_data`. All of a receiver's
 # groups share one correlator backend and antenna count, so the prompt type `P` is identical
@@ -232,7 +212,7 @@ _ranging_prompt(sat_state) =
 # type. `first(keys(...))` is a compile-time symbol (a `NamedTuple` key), so this stays
 # inferrable.
 function _sat_data_value_type(track_state, receiver_sat_states)
-    sat_type = eltype(get_sat_states(track_state, first(keys(receiver_sat_states))))
+    sat_type = eltype(get_tracked_sats(track_state, first(keys(receiver_sat_states))))
     SatelliteDataOfInterest{Base.promote_op(_ranging_prompt, sat_type)}
 end
 
@@ -247,7 +227,7 @@ function build_sat_data(receiver_state)
     sat_data = Dictionary{Tuple{Symbol,Int},_sat_data_value_type(track_state, receiver_sat_states)}()
     for group_key in keys(receiver_sat_states)
         sat_state_dict = receiver_sat_states[group_key]
-        for sat_state in get_sat_states(track_state, group_key)
+        for sat_state in get_tracked_sats(track_state, group_key)
             prn = get_prn(sat_state)
             insert!(
                 sat_data,
@@ -266,32 +246,20 @@ function build_sat_data(receiver_state)
     sat_data
 end
 
-# Condensed vector-tracking status for the payload: `nothing` when vector tracking is
-# disabled (a scalar estimator reports no navigation status), otherwise the
-# [`VTStatus`](@ref) of the estimator's latest navigation cycle. The per-member report is
-# copied, since the estimator refills it in its next cycle. The uncertainties are `NaN`
-# while the filter is not running, as the estimator reports them.
-vt_status_of_interest(receiver_state) =
-    vt_status_of_interest(receiver_state.track_state.doppler_estimator)
-vt_status_of_interest(::AbstractDopplerEstimator) = nothing
-function vt_status_of_interest(estimator::VectorPLLAndDLL)
-    status = navigation_status(estimator)
-    VTStatus(
-        status.running,
-        copy(vector_loop_members(estimator)),
-        status.position_std,
-        status.clock_std,
-        status.time_with_insufficient_meas,
-    )
-end
+# The vector loop's members as of its latest navigation update, copied, since the vector
+# loop refills its report in its next update; none under scalar tracking.
+vector_tracking_members(::AbstractTrackingLoop) =
+    Dictionary{Tuple{Symbol,Int},ObservationResiduals}()
+vector_tracking_members(tracking_loop::VectorTrackingLoop) =
+    copy(get_vector_tracking_members(tracking_loop))
 
 """
     default_data_of_interest(receiver_state) -> ReceiverDataOfInterest
 
 Condense a `ReceiverState` into the default per-chunk payload emitted by [`receive`](@ref):
 each tracked satellite's CN0, prompt correlator value and health — keyed by
-`(signal_id, prn)` — together with the current PVT solution, the runtime and the
-vector-tracking status.
+`(signal_id, prn)` — together with the current PVT solution, the runtime, and the vector
+loop's status and members.
 
 This is the default `extract` function of [`receive`](@ref). Pass your own
 `extract(receiver_state)` to emit a different payload (e.g. raw carrier Doppler, code
@@ -300,11 +268,13 @@ what it returns. `extract` runs inside the tracking loop on a `ReceiverState` th
 next chunk mutates in place, so it must be read-only and return an immutable value.
 """
 function default_data_of_interest(receiver_state)
+    tracking_loop = get_tracking_loop(receiver_state.track_state)
     ReceiverDataOfInterest(
         build_sat_data(receiver_state),
         receiver_state.pvt,
         receiver_state.runtime,
-        vt_status_of_interest(receiver_state),
+        get_navigation_status(tracking_loop),
+        vector_tracking_members(tracking_loop),
     )
 end
 
@@ -316,75 +286,17 @@ end
 # under-declaring it corrupts the correlation. Override via the `downconvert_and_correlator`
 # keyword.
 default_downconvert_and_correlator(::Type, max_sample_amplitude) =
-    CPUThreadedDownconvertAndCorrelator()
+    CPUDownconvertAndCorrelator(; threaded = true)
 function default_downconvert_and_correlator(::Type{Complex{Int16}}, max_sample_amplitude)
     if max_sample_amplitude === nothing
         @info "`Complex{Int16}` measurements without `max_sample_amplitude`: using the " *
               "float CPU downconvert-and-correlator. Pass `max_sample_amplitude` (the " *
               "front-end full-scale, e.g. `2^11` for a 12-bit ADC) to use Tracking's " *
               "faster integer backend."
-        return CPUThreadedDownconvertAndCorrelator()
+        return CPUDownconvertAndCorrelator(; threaded = true)
     end
-    Int16ThreadedDownconvertAndCorrelator(max_sample_amplitude)
+    Int16DownconvertAndCorrelator(; max_sample_amplitude, threaded = true)
 end
-
-# Start-of-tracking coherent integration time of `signal`: the loop update period
-# the carrier discriminator sees at the acquisition→tracking handover. Before
-# bit/secondary-code sync the loops integrate a single primary code block, so this
-# is one primary-code period (get_code_length / get_code_frequency).
-handover_coherent_integration_time(signal::AbstractGNSSSignal) = primary_code_period(signal)
-
-# Carrier-Doppler pull-in range: the largest carrier-Doppler error the tracking
-# loop can pull into lock from a fresh acquisition handover. `receive` sizes each
-# constellation's acquisition Doppler bin from this (bin = 2·margin·pull_in) so the
-# worst-case post-acquisition residual lands inside the loop's capture range. These
-# are the pull-in ranges of `Tracking`'s `ConventionalPLLAndDLL` estimator, derived
-# from the public `TrackingLoops` / `GNSSSignals` API.
-
-# FLL-assisted carrier loop — the `ConventionalAssistedPLLAndDLL` default, a
-# `ThirdOrderAssistedBilinearLF`. Pull-in comes from the FLL frequency
-# discriminator `atan(cross / dot) / (2π·T)`. Its two-quadrant `atan` recovers the
-# inter-prompt phase advance `Δφ = 2π·Δf·T` unambiguously only within ±π/2; beyond
-# that it folds and drives the loop the wrong way. So the loop pulls in a Doppler
-# error only while `2π·|Δf|·T ≤ π/2`, i.e. `|Δf| ≤ 1 / (4·T)` — 250 Hz for a 1 ms
-# code (GPS L1 C/A, L5I), 62.5 Hz for Galileo E1B (4 ms), 25 Hz for L1C (10 ms).
-function carrier_doppler_pull_in_range(
-    ::ConventionalPLLAndDLL{<:TrackingLoops.ThirdOrderAssistedBilinearLF},
-    signal::AbstractGNSSSignal,
-)
-    T = handover_coherent_integration_time(signal)
-    uconvert(Hz, 1 / (4 * T))
-end
-
-# Pure PLL — any other carrier loop filter. A pure PLL has no frequency
-# discriminator, so there is no static frequency pull-in; fast lock-in is instead
-# governed by the carrier loop bandwidth `B_L`, capped by the coherent-integration
-# decorrelation limit `1 / (2·T)` (beyond which the prompt correlation nulls out):
-# `|Δf| ≈ min(B_L, 1 / (2·T))`. The loop pulls in at its wide stage, so `B_L` is the
-# estimator's wide bandwidth, or the signal's default when it is auto (`nothing`) —
-# matching how `Tracking` seeds each satellite — capped against `T` as the loop
-# filter caps it. This is an order-of-magnitude estimate, not the crisp
-# discriminator bound of the FLL-assisted case.
-function carrier_doppler_pull_in_range(
-    estimator::ConventionalPLLAndDLL,
-    signal::AbstractGNSSSignal,
-)
-    T = handover_coherent_integration_time(signal)
-    B_L = effective_carrier_loop_filter_bandwidth(
-        something(
-            estimator.wide_carrier_loop_filter_bandwidth,
-            default_wide_carrier_loop_filter_bandwidth(signal),
-        ),
-        T,
-    )
-    uconvert(Hz, min(B_L, 1 / (2 * T)))
-end
-
-# The vector estimator's acquisition handover runs on the scalar loop it wraps (the
-# navigation filter only takes a satellite over once it is locked and decoded), so the
-# pull-in range is that loop's.
-carrier_doppler_pull_in_range(estimator::VectorPLLAndDLL, signal::AbstractGNSSSignal) =
-    carrier_doppler_pull_in_range(estimator.inner, signal)
 
 # Build the per-constellation acquisition plans and the acquisition-buffer sample
 # count for one band from the caller-supplied per-signal target acquisition Doppler
@@ -400,67 +312,53 @@ function plan_band_acquisition(
     # Ensure that signals is single band
     assert_single_band(signals)
 
-    # Acquisition runs on each signal's acquisition signal: the pilot when the
-    # required resolution lands exactly on a valid pilot coherent length, else the
-    # data component (see `acquisition_signal`). Plan sizing, buffer length and the
-    # plans themselves are all derived from these signals.
-    acq_signals = map(
-        (signal, acq_doppler_resolution) ->
-            acquisition_signal(signal, sampling_freq, acq_doppler_resolution),
-        signals,
-        acq_doppler_resolutions,
-    )
+    # Acquisition runs on each signal's acquisition signal: the pilot when it has a coherent
+    # window meeting the resolution no longer than the data component's, else the data
+    # component (see `acquisition_signal`). The plans and the buffer length are derived
+    # from these signals.
+    acq_signals = map(acquisition_signal, signals, acq_doppler_resolutions)
 
-    # Coherent code periods per signal from the required Doppler resolution
-    # (bin spacing = 1 / (nc · T_code)), snapped to a length `plan_acquire` accepts.
-    ncoh = map(acq_signals, acq_doppler_resolutions) do signal, acq_doppler_resolution
-        # `ideal` is the minimum coherent length meeting the required resolution
-        # (`ceil`, so the achieved resolution never exceeds the required maximum).
-        ideal = coherent_code_periods_for_resolution(signal, acq_doppler_resolution)
-        snap_coherent_code_periods(signal, sampling_freq, ideal)
-    end
-
-    # Size this band's buffer to the largest coherent plan window
-    # (nc · samples_per_code).
-    num_samples_for_acquisition = maximum(
-        map((s, nc) -> nc * samples_per_code(s, sampling_freq), acq_signals, ncoh),
-    )
-
-    # One acquisition plan per signal, keyed like the tracking groups. The plan is
-    # built for (and PRNs restricted by) the acquisition signal; the group key is
-    # the ranging signal's id.
+    # The acquisition plans of each signal, keyed like the tracking groups. Acquisition
+    # plans the PRNs on the shortest coherent window it accepts whose Doppler bin spacing
+    # (1 / (n_coh · T_code)) meets the resolution, in as few plans as their bits allow:
+    # one, but on BeiDou B1I and B3I, whose GEO satellites broadcast D2 bits ten times
+    # shorter than the others' D1 and carry no NH20 overlay, one each beyond one code
+    # period (`plan_acquire_groups`). No PRNs, no plans. The plans are built for (and PRNs
+    # restricted by) the acquisition signal; the group key is the ranging signal's id.
     group_keys = map(signal_group_key, signals)
     acq_plans = NamedTuple{group_keys}(
-        map(signals, acq_signals, ncoh) do signal, acq_signal, nc
+        map(
+            signals,
+            acq_signals,
+            acq_doppler_resolutions,
+        ) do signal, acq_signal, acq_doppler_resolution
             # Per-GNSS candidate PRNs restricted to those that broadcast this signal.
-            signal_prns = search_prns(prns, data_signal(signal))
-            plan_acquire(
+            signal_prns = collect(Int, search_prns(prns, data_signal(signal)))
+            plan_acquire_groups(
                 acq_signal,
                 float(sampling_freq),
-                collect(signal_prns);
-                num_coherently_integrated_code_periods = nc,
-                # Pass our own cap rather than relying on `plan_acquire`'s default: this
-                # is the same value the `acquisition_signal` chooser gates on, so the
-                # selection decision and the plan's actual rotation-search cap can never
-                # drift apart (Acquisition exposes no queryable constant for its
-                # default).
-                max_secondary_code_rotations = MAX_SECONDARY_CODE_ROTATIONS,
+                signal_prns;
+                max_doppler_bin_spacing = acq_doppler_resolution,
             )
         end,
     )
 
+    # Size this band's buffer to the longest search any plan reads.
+    num_samples_for_acquisition =
+        maximum(get_num_samples, Iterators.flatten(acq_plans); init = 0)
+
     return signals, acq_plans, num_samples_for_acquisition
 end
 
-# Whether the processing loop emits the state `process` just produced from
-# `previous_state`. Output follows the navigation solution: `process` moves
-# `last_time_pvt_ran` exactly when a new solution is available (a scalar solve, or a
-# cycle of the vector estimator), so each solution is emitted once, in the chunk
-# that produced it. A separate output timer would drift against the solution's own
-# cadence (vector tracking runs on an exact epoch grid) and emit fixes up to a full
-# interval old while skipping others. Without solutions — vector tracking runs no
-# cycle until it tracks a satellite — a timer keeps the consumers fed; it waits 1.5
-# intervals so it never fires just ahead of a solution that is on time.
+# Whether the processing loop emits the state `process` just produced from `previous_state`.
+# Output follows the navigation solution: `process` moves `last_time_pvt_ran`
+# exactly when a new solution is available (a scalar solve, or a navigation update of the
+# vector loop), so each solution is emitted once, in the chunk that produced it. A separate
+# output timer would drift against the solution's own cadence (vector tracking runs on an
+# exact epoch grid) and emit fixes up to a full interval old while skipping others. Without
+# solutions — vector tracking runs no cycle until it tracks a satellite — a timer keeps the
+# consumers fed; it waits 1.5 intervals so it never fires just ahead of a solution that is
+# on time.
 should_emit(state, previous_state, last_output, pvt_update_interval) =
     state.last_time_pvt_ran != previous_state.last_time_pvt_ran ||
     state.runtime - last_output >= 3 * pvt_update_interval / 2
@@ -489,36 +387,36 @@ FM-DBZP search with CFAR detection) runs at most every `acquisition_interval`; i
 length and Doppler resolution are derived per signal from the tracking loop pull-in range,
 and `prns` restricts the search (`nothing` ⇒ each constellation's default range, a
 per-GNSS `NamedTuple`/`Dict` keyed by `get_constellation_id`, or a plain collection applied
-to every signal). A satellite is declared locked from its CN0 — referred to a one-code-block
-record, so an `N`-block record locks at `10·log10(N)` dB less — against
+to every signal). A satellite is declared locked from its CN0 — referred to a
+one-code-period record, so an `N`-period record locks at `10·log10(N)` dB less — against
 `code_lock_cn0_threshold` (`nothing` ⇒ each signal's
 `GNSSReceiver.get_default_code_lock_cn0_threshold`, 30 dB-Hz), and contributes to the PVT
 solution — recomputed every `pvt_update_interval` — after
 `time_in_lock_before_calculating_pvt`. `enable_ionospheric_correction` and
 `enable_tropospheric_correction` are passed through to `calc_pvt`. `approximate_year`, the
 year the signals were received, resolves the GPS L1 C/A week-number rollover wherever a
-decoder's week is read: for the PVT solution, the vector estimator and the RINEX
-ephemerides. Pass it for old recordings; it defaults to the current year.
+decoder's week is read: for the PVT solution, the vector loop and the RINEX ephemerides.
+Pass it for old recordings; it defaults to the current year.
 
 Pass `vector_tracking = true` to switch to vector tracking, run by TrackingLoops'
-`VectorPLLAndDLL`: its navigation engine decodes every satellite, solves the scalar PVT
-and, once a first fix is available, a navigation Kalman filter closes every satellite's
-code/carrier loop centrally from the fused multi-GNSS solution instead of per-satellite
-loop filters; the emitted PVT solutions then come from the filter. Like the scalar
-solve, the filter estimates one clock bias per GNSS time system and one inter-frequency
-bias per band beyond a reference band, and corrects the pseudoranges for the broadcast
-ionospheric model and the tropospheric delay. Its navigation cycle runs every
-`pvt_update_interval`; `time_in_lock_before_calculating_pvt` does not apply, as the
-engine admits a satellite to its solve on its own lock and decoding test. A
-[`CombinedSignal`](@ref) ranges on its pilot and decodes its data component, as under
-scalar tracking.
+`VectorTrackingLoop`: its navigation processor decodes every satellite, solves the scalar
+PVT and, once a first fix is available, a navigation Kalman filter closes every satellite's
+code/carrier loop centrally from the fused multi-GNSS solution instead of per-satellite loop
+filters; the emitted PVT solutions then come from the filter. Like the scalar solve, the
+filter estimates one clock bias per GNSS time system and one inter-frequency bias per band
+beyond a reference band, and corrects the pseudoranges for the broadcast ionospheric model
+and the tropospheric delay. Its navigation update runs every `pvt_update_interval`;
+`time_in_lock_before_calculating_pvt` does not apply, as the vector loop admits a satellite
+to its solve on its own lock and decoding test. A [`CombinedSignal`](@ref) ranges on its
+pilot and decodes its data component, as under scalar tracking.
 
-Passing a [`NavigationFilterConfig`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/) in place of `true` enables vector tracking *and*
+Passing a [`NavFilterConfig`](https://JuliaGNSS.github.io/TrackingLoops.jl/stable/vector_tracking/) in place of `true` enables vector tracking *and*
 configures the filter, which is worth doing whenever the platform or the front end is known:
 the defaults assume vehicular dynamics and a TCXO-grade oscillator, and both the dynamics
 (`acceleration_noise_std`) and the oscillator stability (`h0`, `hm2`) materially change how
 the filter weighs its prediction against the measurements. Each payload then reports what the
-filter is doing through its [`VTStatus`](@ref).
+filter is doing through its `vector_tracking_status` and `vector_tracking_members` (see
+[`ReceiverDataOfInterest`](@ref)).
 
 Set `write_rinex = true` to additionally stream RINEX 3.05 observation and navigation files
 to disk while receiving — pseudorange, carrier phase, Doppler and C/N0 per epoch, plus the
@@ -566,8 +464,8 @@ function receive(
     # `Complex{Int16}` measurements; omit it to fall back to the float backend. Ignored for
     # float samples, and when `downconvert_and_correlator` is given — an explicit integer
     # correlator already carries its own full-scale (built as
-    # `Int16ThreadedDownconvertAndCorrelator(max_sample_amplitude)`), so there is nothing
-    # left for this keyword to configure.
+    # `Int16DownconvertAndCorrelator(; max_sample_amplitude = max_sample_amplitude, threaded
+    # = true)`), so there is nothing left for this keyword to configure.
     max_sample_amplitude = nothing,
     # `nothing` ⇒ auto-select from the sample element type (integer backend for
     # `Complex{Int16}`, float CPU backend otherwise); see `default_downconvert_and_correlator`.
@@ -579,9 +477,9 @@ function receive(
     time_in_lock_before_calculating_pvt = 2s,
     # Vector tracking: `true` closes the tracking loops through a navigation filter
     # once a first scalar fix is available; `false` (the default) keeps scalar tracking.
-    # A `NavigationFilterConfig` enables it and configures the filter (platform dynamics,
+    # A `NavFilterConfig` enables it and configures the filter (platform dynamics,
     # oscillator stability, when to give up).
-    vector_tracking::Union{Bool,NavigationFilterConfig} = false,
+    vector_tracking::Union{Bool,NavFilterConfig} = false,
     # The C/N₀ a satellite must hold to be in lock; `nothing` ⇒ each signal's
     # `get_default_code_lock_cn0_threshold`.
     code_lock_cn0_threshold = nothing,
@@ -625,17 +523,17 @@ function receive(
     band_keys = map(s -> get_band_id(signal_band(first(s))), band_signals)
 
     # Acquisition Doppler resolution derived per signal from the carrier loops'
-    # *pull-in range* (bin = 2·margin·pull_in), so the worst-case post-acquisition
-    # residual lands inside the loop's capture range; a smaller `pull_in_margin`
-    # gives finer bins. The pull-in depends on the scalar loop a satellite runs fresh
-    # from acquisition and on each group's ranging (driver) signal; that loop is the
-    # same in both modes, since `VectorPLLAndDLL` wraps it until the navigation filter
-    # takes the satellite over.
+    # *pull-in range* (bin = 2·margin·pull_in, TrackingLoops'
+    # `calc_carrier_doppler_pull_in_range`), so the worst-case post-acquisition residual
+    # lands inside the loop's capture range; a smaller `pull_in_margin` gives finer bins.
+    # The pull-in depends on the scalar loop a satellite runs fresh from acquisition and on
+    # each group's ranging (driver) signal; that loop is the same in both modes, since
+    # `VectorTrackingLoop` wraps it until the navigation filter takes the satellite over.
     pull_in_margin = 0.5
     band_acq_doppler_resolutions = map(band_signals) do signals
         map(signals) do signal
             2 * pull_in_margin *
-            carrier_doppler_pull_in_range(SCALAR_DOPPLER_ESTIMATOR, ranging_signal(signal))
+            calc_carrier_doppler_pull_in_range(SCALAR_TRACKING_LOOP, ranging_signal(signal))
         end
     end
 
@@ -691,8 +589,7 @@ function receive(
         RinexLogger(
             config,
             band_signals,
-            intermediate_frequencies,
-            sampling_freq;
+            intermediate_frequencies;
             approximate_year,
             # How long a clock solution may be carried on to the chunks after it.
             pvt_update_interval,

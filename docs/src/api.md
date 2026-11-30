@@ -74,5 +74,4 @@ EigenBeamformer
 
 ```@docs
 process
-GNSSReceiver.VTStatus
 ```
