@@ -69,51 +69,28 @@ const DC = Tracking.CPUThreadedDownconvertAndCorrelator()
 
 # Fast integer backend for the `Complex{Int16}` benchmark variants, passed
 # explicitly (unlike `receive`, `process` doesn't auto-select). `max_meas = 2^7`
-# matches the 8-bit ION source recentred on 128. Available on both revisions
-# (both use Tracking v3), so the Int16 rows compare like-for-like across base/head
-# and the float-vs-Int16 gap within a column is the integer-backend speedup.
+# matches the 8-bit ION source recentred on 128. Available on both revisions, so the
+# Int16 rows compare like-for-like across base/head and the float-vs-Int16 gap within a
+# column is the integer-backend speedup.
 const DC_INT16 = Tracking.Int16ThreadedDownconvertAndCorrelator(2^7)
 
 # Single-threaded integer backend, for the non-threaded `receive` variant (see the
 # receive benchmark below). Same `max_meas = 2^7` as `DC_INT16`.
 const DC_INT16_NOTHREAD = Tracking.Int16DownconvertAndCorrelator(2^7)
 
-# Feature-detect the multi-band API so this one script runs against both the
-# multi-constellation head and the single-band base: on the head, `process` takes
-# tuples of measurements / systems / intermediate frequencies plus an
-# acquisition-plan NamedTuple keyed by the group's signal id, and the PVT year
-# keyword is `pvt_approximate_year` (was `approximate_year`). Lets
-# `benchpkg --bench-on=head` compute a real base-vs-head ratio across this
-# API-breaking bump.
-const _IS_MULTIBAND = isdefined(GNSSReceiver, :CombinedSignal)
-
 _process(rs, acq_plans, meas, dc; kwargs...) =
-    if _IS_MULTIBAND
-        process(
-            rs,
-            acq_plans,
-            (meas,),
-            ((SYSTEM,),),
-            SAMPLING_FREQ,
-            (INTERM_FREQ,);
-            downconvert_and_correlator = dc,
-            num_ants = NumAnts(1),
-            pvt_approximate_year = 2017,
-            kwargs...,
-        )
-    else
-        process(
-            rs,
-            acq_plans...,
-            meas,
-            SYSTEM,
-            SAMPLING_FREQ;
-            downconvert_and_correlator = dc,
-            num_ants = NumAnts(1),
-            approximate_year = 2017,
-            kwargs...,
-        )
-    end
+    process(
+        rs,
+        acq_plans,
+        (meas,),
+        ((SYSTEM,),),
+        SAMPLING_FREQ,
+        (INTERM_FREQ,);
+        downconvert_and_correlator = dc,
+        num_ants = NumAnts(1),
+        pvt_approximate_year = 2017,
+        kwargs...,
+    )
 
 function make_receiver_and_plan(::Type{T}) where {T}
     nacq = round(
@@ -128,11 +105,8 @@ function make_receiver_and_plan(::Type{T}) where {T}
         collect(1:32);
         num_coherently_integrated_code_periods = ACQ_CODE_CYCLES,
     )
-    # The multi-band head selects each band's plans from a NamedTuple keyed by the
-    # group's signal id; the single-band base takes the plan positionally.
-    acq_plans =
-        _IS_MULTIBAND ? NamedTuple{(GNSSReceiver.signal_group_key(SYSTEM),)}((plan,)) :
-        (plan,)
+    # Each band selects its plans from a NamedTuple keyed by the group's signal id.
+    acq_plans = NamedTuple{(GNSSReceiver.signal_group_key(SYSTEM),)}((plan,))
     return rs, acq_plans
 end
 
