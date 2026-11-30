@@ -78,6 +78,14 @@ const DC_INT16 = Tracking.Int16ThreadedDownconvertAndCorrelator(2^7)
 # receive benchmark below). Same `max_meas = 2^7` as `DC_INT16`.
 const DC_INT16_NOTHREAD = Tracking.Int16DownconvertAndCorrelator(2^7)
 
+# The PVT year keyword is `pvt_approximate_year` up to 6.x and `approximate_year` from 7.0,
+# so it is read off `process` itself, and `benchpkg --bench-on=head` compares the head with
+# the latest release across the rename.
+const _YEAR_KEYWORD =
+    any(m -> :approximate_year in Base.kwarg_decl(m), methods(GNSSReceiver.process)) ?
+    :approximate_year : :pvt_approximate_year
+_year_keyword() = NamedTuple{(_YEAR_KEYWORD,)}((2017,))
+
 _process(rs, acq_plans, meas, dc; kwargs...) =
     process(
         rs,
@@ -88,7 +96,7 @@ _process(rs, acq_plans, meas, dc; kwargs...) =
         (INTERM_FREQ,);
         downconvert_and_correlator = dc,
         num_ants = NumAnts(1),
-        pvt_approximate_year = 2017,
+        _year_keyword()...,
         kwargs...,
     )
 
