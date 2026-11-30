@@ -42,7 +42,7 @@ function read_files(
     read_measurement! = read_measurement!,
     sampling_frequency = nothing,
 )
-    # Normalize a single path to a one-element vector so `open.(files)` yields a
+    # Normalise a single path to a one-element vector so `open.(files)` yields a
     # vector of streams (a bare `String` broadcasts to a scalar `IOStream`, which
     # `read_measurement!` does not accept).
     files isa AbstractVector || (files = [files])
@@ -96,10 +96,10 @@ zero) and returned as a baseband sample of element type `type`.
 
 This is the single-file, offset-binary counterpart to [`read_files`](@ref), which reads
 samples that are already stored in the target element type. Because the recentred samples
-satisfy `|real|, |imag| ≤ center`, pass `max_meas = center` to [`receive`](@ref) when
-`type` is `Complex{Int16}` (the default) so it selects Tracking's fast integer
-downconvert-and-correlator. For a float `type` (e.g. `ComplexF32`) use `center = 127.5`
-for exact midscale recentring and drop `max_meas`.
+satisfy `|real|, |imag| ≤ center`, pass `max_sample_amplitude = center` to [`receive`](@ref)
+when `type` is `Complex{Int16}` (the default) so it selects Tracking's fast integer
+downconvert-and-correlator. For a float `type` (e.g. `ComplexF32`) use `center = 127.5` for
+exact midscale recentring and drop `max_sample_amplitude`.
 
 `end_condition` stops the read exactly like [`read_files`](@ref): an `Integer` sample
 count, a notified `Base.Event`, or `nothing` to read until end-of-file.

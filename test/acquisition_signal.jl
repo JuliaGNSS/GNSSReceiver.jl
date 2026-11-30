@@ -38,7 +38,7 @@
     @test G.MAX_SECONDARY_CODE_ROTATIONS == 32
 
     # L2CL: no secondary code, but a 1.5 s primary code. A single code period
-    # (nc=1) already gives ~0.67 Hz — ~150× finer than a 100 Hz target and far longer
+    # (n_coh = 1) already gives ~0.67 Hz — ~150× finer than a 100 Hz target and far longer
     # than L2CM's 20 ms window — so acquisition stays on the data component. The
     # pilot is only chosen when the requested resolution is that fine: at 0.67 Hz
     # both components resolve to a 1.5 s window, so the pilot's power wins.

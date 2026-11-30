@@ -5,12 +5,12 @@ Per-satellite summary emitted for each processed chunk: the estimated carrier-to
 density ratio `cn0`, the latest fully integrated `prompt` correlator value (a scalar
 for single-antenna, an `SVector` for multi-antenna), whether the satellite reports
 itself `is_healthy`, whether its tracking loops are currently closed by the
-vector-tracking navigation filter (`in_vt_loop`; always `false` when VT is disabled),
+vector-tracking navigation filter (`vector_controlled`; always `false` when VT is disabled),
 whether those loops have settled enough to range on (`is_ranging_ready`) and whether the
 lock detectors currently declare it locked (`is_in_lock`).
 
 Loop membership is not the same as having determined the solution: a member coasting
-through an obscuration stays `in_vt_loop` and keeps being steered by the filter, but
+through an obscuration stays `vector_controlled` and keeps being steered by the filter, but
 withholds its discriminators. Which satellites were *measured* is `pvt.sats`, under vector
 and scalar tracking alike — see [`VTStatus`](@ref) for the coasted ones.
 
@@ -31,10 +31,10 @@ satellite is indistinguishable from one the PVT solve is ignoring for no reason.
 satellite that loses lock is normally dropped from tracking before the next payload is built
 (`remove_lost_satellites`), but a vector-loop member never is — the navigation filter keeps
 steering it through an outage and decides itself when to release it. Such a member reports
-`in_vt_loop && !is_in_lock`, and `is_ranging_ready` stays latched from before the outage
-(deliberately: the filter kept both its NCOs steered, so it is rangeable the moment the
-signal returns). So `is_ranging_ready` alone does not answer "would the receiver range on
-this satellite right now?" — `collect_pvt_sat_states!` requires both, and a consumer that
+`vector_controlled && !is_in_lock`, and `is_ranging_ready` stays latched from before the
+outage (deliberately: the filter kept both its NCOs steered, so it is rangeable the moment
+the signal returns). So `is_ranging_ready` alone does not answer "would the receiver range
+on this satellite right now?" — `collect_pvt_sat_states!` requires both, and a consumer that
 colours or filters on readiness wants both too. See
 [`is_ranging_ready`](@ref GNSSReceiver.is_ranging_ready),
 [`is_in_lock`](@ref GNSSReceiver.is_in_lock) and
@@ -44,7 +44,7 @@ struct SatelliteDataOfInterest{P<:Union{<:Complex,<:AbstractVector{<:Complex}}}
     cn0::typeof(1.0dBHz)
     prompt::P
     is_healthy::Bool
-    in_vt_loop::Bool
+    vector_controlled::Bool
     is_ranging_ready::Bool
     is_in_lock::Bool
 end
@@ -72,32 +72,46 @@ SatelliteDataOfInterest(
     cn0,
     prompt::P,
     is_healthy,
-    in_vt_loop,
+    vector_controlled,
 ) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, in_vt_loop, true, true)
+    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, vector_controlled, true, true)
 SatelliteDataOfInterest{P}(
     cn0,
     prompt,
     is_healthy,
-    in_vt_loop,
+    vector_controlled,
 ) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, in_vt_loop, true, true)
+    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, vector_controlled, true, true)
 SatelliteDataOfInterest(
     cn0,
     prompt::P,
     is_healthy,
-    in_vt_loop,
+    vector_controlled,
     is_ranging_ready,
 ) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, in_vt_loop, is_ranging_ready, true)
+    SatelliteDataOfInterest{P}(
+        cn0,
+        prompt,
+        is_healthy,
+        vector_controlled,
+        is_ranging_ready,
+        true,
+    )
 SatelliteDataOfInterest{P}(
     cn0,
     prompt,
     is_healthy,
-    in_vt_loop,
+    vector_controlled,
     is_ranging_ready,
 ) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, in_vt_loop, is_ranging_ready, true)
+    SatelliteDataOfInterest{P}(
+        cn0,
+        prompt,
+        is_healthy,
+        vector_controlled,
+        is_ranging_ready,
+        true,
+    )
 
 """
     VTStatus
@@ -108,10 +122,10 @@ place of a `VTStatus` means vector tracking is disabled (pure scalar tracking).
 # Fields
 - `running::Bool`: whether the navigation filter is currently closing the tracking loops.
   It starts with the first scalar fix and falls back on prolonged measurement starvation.
-- `member_sats::Dictionary{Tuple{Symbol,Int},SatInfo}`: every member of the loop as of the
-  filter's latest update, keyed exactly as `pvt.sats` is, each with the position, transmit
-  time and post-fit residuals that update produced for it. Empty while the scalar solve is
-  in control (nothing was filtered), so it never carries a stale report.
+- `vector_tracking_members::Dictionary{Tuple{Symbol,Int},SatInfo}`: every member of the loop
+  as of the filter's latest update, keyed exactly as `pvt.sats` is, each with the position,
+  transmit time and post-fit residuals that update produced for it. Empty while the scalar
+  solve is in control (nothing was filtered), so it never carries a stale report.
 - `position_std`, `clock_std`: the filter's own uncertainty in its position (the root sum of
   the three position variances) and in the reported clock bias. `NaN * m` while the filter
   is not running. This is what `pvt.dop` cannot say: DOP is the *geometry* of the satellites
@@ -122,21 +136,22 @@ place of a `VTStatus` means vector tracking is disabled (pure scalar tracking).
   which point vector tracking is abandoned. Nonzero means the loop is on its way out; it is paid back
   down (at half rate) by solvable epochs.
 
-`pvt.sats` holds the members the update actually *measured*; `member_sats` holds those and
-the coasted ones together, so `setdiff(keys(member_sats), keys(pvt.sats))` is what the
-filter predicted through an obscuration. A coasted member's residual is the divergence
-indicator: it reduces to the code discriminator for a well-steered member and grows without
-bound for one drifting away, which is why it is reported rather than dropped.
+`pvt.sats` holds the members the update actually *measured*; `vector_tracking_members` holds
+those and the coasted ones together, so `setdiff(keys(vector_tracking_members),
+keys(pvt.sats))` is what the filter predicted through an obscuration. A coasted member's
+residual is the divergence indicator: it reduces to the code discriminator for a
+well-steered member and grows without bound for one drifting away, which is why it is
+reported rather than dropped.
 
-Current loop *membership* is not carried here: it is the `in_vt_loop` flags of the snapshot's
-`sat_data`, and it describes a different instant than `member_sats` does — a satellite that
-has just joined the loop is flagged but has no entry yet, while one released during the
-latest update still has its entry (with the residual that explains the release) but is no
-longer flagged. Count the flags where you need the size of the loop.
+Current loop *membership* is not carried here: it is the `vector_controlled` flags of the
+snapshot's `sat_data`, and it describes a different instant than `vector_tracking_members`
+does — a satellite that has just joined the loop is flagged but has no entry yet, while one
+released during the latest update still has its entry (with the residual that explains the
+release) but is no longer flagged. Count the flags where you need the size of the loop.
 """
 struct VTStatus
     running::Bool
-    member_sats::Dictionary{Tuple{Symbol,Int},SatInfo}
+    vector_tracking_members::Dictionary{Tuple{Symbol,Int},SatInfo}
     position_std::typeof(1.0m)
     clock_std::typeof(1.0m)
     time_with_insufficient_meas::typeof(1.0s)
@@ -155,7 +170,7 @@ to its [`SatelliteDataOfInterest`](@ref), `pvt` is the current PVT solution, `ru
 is the elapsed signal time and `vt` is the [`VTStatus`](@ref) (or `nothing` when vector
 tracking is disabled). This is the element type produced by [`receive`](@ref).
 
-`sat_data` is a `Dictionaries.Dictionary` (GNSSReceiver.jl PR #96) keyed by
+`sat_data` is a `Dictionaries.Dictionary` keyed by
 `(signal_id, prn)` — the ranging signal's id and PRN — so the same PRN can appear on
 several constellations and bands without colliding, and the key matches `pvt.sats`
 (which `PositionVelocityTime` keys by the same ranging signal).
@@ -191,9 +206,10 @@ is_sat_ranging_ready_at(sat_state_dict, prn) =
     haskey(sat_state_dict, prn) && is_ranging_ready(sat_state_dict[prn])
 
 # Whether the satellite is currently in the vector-tracking loop, read from the cached
-# `in_vt_loop` flag on its `ReceiverSatState` (`false` when VT is off or the sat is absent).
-is_sat_in_vt_loop_at(sat_state_dict, prn) =
-    haskey(sat_state_dict, prn) && sat_state_dict[prn].in_vt_loop
+# `vector_controlled` flag on its `ReceiverSatState` (`false` when VT is off or the sat is
+# absent).
+is_sat_vector_controlled_at(sat_state_dict, prn) =
+    haskey(sat_state_dict, prn) && sat_state_dict[prn].vector_controlled
 
 # Lock verdict of the satellite's detectors, or `false` for one the receiver holds no state
 # for yet — same fail-safe direction again. Constant-true for a scalar-tracked satellite,
@@ -204,7 +220,7 @@ is_sat_in_lock_at(sat_state_dict, prn) =
     haskey(sat_state_dict, prn) && is_in_lock(sat_state_dict[prn])
 
 # Prompt correlator value of a satellite's ranging signal (the pilot, for a combined
-# system) — the quantity `SatelliteDataOfInterest` reports.
+# signal) — the quantity `SatelliteDataOfInterest` reports.
 _ranging_prompt(sat_state) =
     get_prompt(get_last_fully_integrated_correlator(sat_state, RANGING_SIGNAL_INDEX))
 
@@ -222,7 +238,7 @@ function _sat_data_value_type(track_state, receiver_sat_states)
 end
 
 # Build the `(signal_id, prn) => SatelliteDataOfInterest` dictionary from a receiver state.
-# The tracking-group keys are exactly `keys(receiver_sat_states)`, so no `systems` argument
+# The tracking-group keys are exactly `keys(receiver_sat_states)`, so no `signals` argument
 # is needed. Built as an explicitly-typed dictionary so it is a concrete, uniform
 # `Dictionary{Tuple{Symbol,Int},SatelliteDataOfInterest{P}}` whether or not a satellite is
 # tracked and across single- or multi-band states.
@@ -241,7 +257,7 @@ function build_sat_data(receiver_state)
                     estimate_cn0(sat_state, RANGING_SIGNAL_INDEX),
                     _ranging_prompt(sat_state),
                     is_sat_healthy_at(sat_state_dict, prn),
-                    is_sat_in_vt_loop_at(sat_state_dict, prn),
+                    is_sat_vector_controlled_at(sat_state_dict, prn),
                     is_sat_ranging_ready_at(sat_state_dict, prn),
                     is_sat_in_lock_at(sat_state_dict, prn),
                 ),
@@ -293,21 +309,24 @@ function default_data_of_interest(receiver_state)
     )
 end
 
-# Backend from the sample element type: `Complex{Int16}` with a `max_meas` (front-end
-# full-scale, e.g. `2^11` for a 12-bit ADC) uses Tracking's fast integer backend, everything
-# else the float CPU backend (which ignores `max_meas`). Without `max_meas`, `Complex{Int16}`
-# falls back to the float backend (logged) rather than erroring. `max_meas` must be the true
-# peak |real|/|imag| — under-declaring it corrupts the correlation. Override via the
-# `downconvert_and_correlator` keyword.
-default_downconvert_and_correlator(::Type, max_meas) = CPUThreadedDownconvertAndCorrelator()
-function default_downconvert_and_correlator(::Type{Complex{Int16}}, max_meas)
-    if max_meas === nothing
-        @info "`Complex{Int16}` measurements without `max_meas`: using the float CPU " *
-              "downconvert-and-correlator. Pass `max_meas` (the front-end full-scale, " *
-              "e.g. `2^11` for a 12-bit ADC) to use Tracking's faster integer backend."
+# Backend from the sample element type: `Complex{Int16}` with a `max_sample_amplitude`
+# (front-end full-scale, e.g. `2^11` for a 12-bit ADC) uses Tracking's fast integer backend,
+# everything else the float CPU backend (which ignores `max_sample_amplitude`). Without
+# `max_sample_amplitude`, `Complex{Int16}` falls back to the float backend (logged) rather
+# than erroring. `max_sample_amplitude` must be the true peak |real|/|imag| —
+# under-declaring it corrupts the correlation. Override via the `downconvert_and_correlator`
+# keyword.
+default_downconvert_and_correlator(::Type, max_sample_amplitude) =
+    CPUThreadedDownconvertAndCorrelator()
+function default_downconvert_and_correlator(::Type{Complex{Int16}}, max_sample_amplitude)
+    if max_sample_amplitude === nothing
+        @info "`Complex{Int16}` measurements without `max_sample_amplitude`: using the " *
+              "float CPU downconvert-and-correlator. Pass `max_sample_amplitude` (the " *
+              "front-end full-scale, e.g. `2^11` for a 12-bit ADC) to use Tracking's " *
+              "faster integer backend."
         return CPUThreadedDownconvertAndCorrelator()
     end
-    Int16ThreadedDownconvertAndCorrelator(max_meas)
+    Int16ThreadedDownconvertAndCorrelator(max_sample_amplitude)
 end
 
 # Start-of-tracking coherent integration time of `signal`: the loop update period
@@ -369,66 +388,69 @@ carrier_doppler_pull_in_range(estimator::VectorPLLAndDLL, signal::AbstractGNSSSi
     carrier_doppler_pull_in_range(estimator.inner, signal)
 
 # Build the per-constellation acquisition plans and the acquisition-buffer sample
-# count for one band from the caller-supplied per-system target acquisition Doppler
-# resolutions. Returns `(systems, acq_plans, num_samples_for_acquisition)`.
+# count for one band from the caller-supplied per-signal target acquisition Doppler
+# resolutions. Returns `(signals, acq_plans, num_samples_for_acquisition)`.
 function plan_band_acquisition(
-    systems,
+    signals,
     sampling_freq,
     acq_doppler_resolutions;
     prns = nothing,
 )
-    systems = as_systems(systems)
+    signals = as_signals(signals)
 
-    # Ensure that systems is single band
-    assert_single_band(systems)
+    # Ensure that signals is single band
+    assert_single_band(signals)
 
-    # Acquisition runs on each system's acquisition signal: the pilot when the
+    # Acquisition runs on each signal's acquisition signal: the pilot when the
     # required resolution lands exactly on a valid pilot coherent length, else the
     # data component (see `acquisition_signal`). Plan sizing, buffer length and the
     # plans themselves are all derived from these signals.
-    acq_systems = map(
-        (system, acq_doppler_resolution) ->
-            acquisition_signal(system, sampling_freq, acq_doppler_resolution),
-        systems,
+    acq_signals = map(
+        (signal, acq_doppler_resolution) ->
+            acquisition_signal(signal, sampling_freq, acq_doppler_resolution),
+        signals,
         acq_doppler_resolutions,
     )
 
-    # Coherent code periods per system from the required Doppler resolution
-    # (bin spacing = 1 / (nc · T_code)), snapped to a length `plan_acquire` accepts.
-    ncoh = map(acq_systems, acq_doppler_resolutions) do system, acq_doppler_resolution
+    # Coherent code periods per signal from the required Doppler resolution
+    # (bin spacing = 1 / (n_coh · T_code)), snapped to a length `plan_acquire` accepts.
+    n_cohs = map(acq_signals, acq_doppler_resolutions) do signal, acq_doppler_resolution
         # `ideal` is the minimum coherent length meeting the required resolution
         # (`ceil`, so the achieved resolution never exceeds the required maximum).
-        ideal = coherent_code_periods_for_resolution(system, acq_doppler_resolution)
-        snap_coherent_code_periods(system, sampling_freq, ideal)
+        ideal = coherent_code_periods_for_resolution(signal, acq_doppler_resolution)
+        snap_coherent_code_periods(signal, sampling_freq, ideal)
     end
 
     # Size this band's buffer to the largest coherent plan window
-    # (nc · samples_per_code).
+    # (n_coh · samples_per_code).
     num_samples_for_acquisition = maximum(
-        map((s, nc) -> nc * samples_per_code(s, sampling_freq), acq_systems, ncoh),
+        map((s, n_coh) -> n_coh * samples_per_code(s, sampling_freq), acq_signals, n_cohs),
     )
 
-    # One acquisition plan per system, keyed like the tracking groups. The plan is
+    # One acquisition plan per signal, keyed like the tracking groups. The plan is
     # built for (and PRNs restricted by) the acquisition signal; the group key is
     # the ranging signal's id.
-    group_keys = map(signal_group_key, systems)
-    acq_plans = NamedTuple{group_keys}(map(systems, acq_systems, ncoh) do system, acq_sys, nc
-        # Per-GNSS candidate PRNs restricted to those that broadcast this signal.
-        prns_for_system = search_prns(prns, data_signal(system))
-        plan_acquire(
-            acq_sys,
-            float(sampling_freq),
-            collect(prns_for_system);
-            num_coherently_integrated_code_periods = nc,
-            # Pass our own cap rather than relying on `plan_acquire`'s default: this
-            # is the same value the `acquisition_signal` chooser gates on, so the
-            # selection decision and the plan's actual rotation-search cap can never
-            # drift apart (Acquisition exposes no queryable constant for its default).
-            max_secondary_code_rotations = MAX_SECONDARY_CODE_ROTATIONS,
-        )
-    end)
+    group_keys = map(signal_group_key, signals)
+    acq_plans = NamedTuple{group_keys}(
+        map(signals, acq_signals, n_cohs) do signal, acq_signal, n_coh
+            # Per-GNSS candidate PRNs restricted to those that broadcast this signal.
+            signal_prns = search_prns(prns, data_signal(signal))
+            plan_acquire(
+                acq_signal,
+                float(sampling_freq),
+                collect(signal_prns);
+                num_coherently_integrated_code_periods = n_coh,
+                # Pass our own cap rather than relying on `plan_acquire`'s default: this
+                # is the same value the `acquisition_signal` chooser gates on, so the
+                # selection decision and the plan's actual rotation-search cap can never
+                # drift apart (Acquisition exposes no queryable constant for its
+                # default).
+                max_secondary_code_rotations = MAX_SECONDARY_CODE_ROTATIONS,
+            )
+        end,
+    )
 
-    return systems, acq_plans, num_samples_for_acquisition
+    return signals, acq_plans, num_samples_for_acquisition
 end
 
 # Whether the processing loop emits the state `process` just produced from
@@ -445,16 +467,16 @@ should_emit(state, previous_state, last_output, pvt_update_interval) =
     state.runtime - last_output >= 3 * pvt_update_interval / 2
 
 """
-    receive(measurement_channel, systems, sampling_freq; num_ants = NumAnts(1), kwargs...)
-    receive(measurement_channels::Tuple, systems_per_band::Tuple, sampling_freq; kwargs...)
+    receive(measurement_channel, signals, sampling_freq; num_ants = NumAnts(1), kwargs...)
+    receive(measurement_channels::Tuple, signals_per_band::Tuple, sampling_freq; kwargs...)
 
 Run the full acquire → track → decode → PVT pipeline over the samples arriving on
 `measurement_channel` and return a channel of per-chunk [`ReceiverDataOfInterest`](@ref).
 
-`systems` is a single GNSS system, a [`CombinedSignal`](@ref) pilot+data pair, or a tuple of
+`signals` is a single GNSS signal, a [`CombinedSignal`](@ref) pilot+data pair, or a tuple of
 these that share one RF band and sample stream; every constellation is acquired, tracked and
 decoded, and all are fused into a single multi-GNSS PVT solution. The multi-band method
-takes a tuple of measurement channels (one per RF band), a tuple of per-band system groups
+takes a tuple of measurement channels (one per RF band), a tuple of per-band signal groups
 and a tuple of `intermediate_frequencies`, all aligned band-by-band, and fuses every band
 into one solution with per-constellation clock biases and per-band inter-frequency biases.
 The band channels must deliver equal-length frames from one shared time base (e.g. a single
@@ -464,11 +486,11 @@ number of antenna channels in each `SignalChannel` must equal `N` in `num_ants`.
 Sampled at `sampling_freq`, each chunk is processed by [`process`](@ref) in a spawned
 task; one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that produced
 it, and at least every 1.5 `pvt_update_interval` while there is none. Acquisition
-(Acquisition 2 FM-DBZP with CFAR) runs at most every `acquire_every`; its coherent length
-and Doppler resolution are derived per system from the tracking loop pull-in range, and
-`prns` restricts the search (`nothing` ⇒ each constellation's default range, a per-GNSS
+(Acquisition 2 FM-DBZP with CFAR) runs at most every `acquisition_interval`; its coherent
+length and Doppler resolution are derived per signal from the tracking loop pull-in range,
+and `prns` restricts the search (`nothing` ⇒ each constellation's default range, a per-GNSS
 `NamedTuple`/`Dict` keyed by `get_constellation_id`, or a plain collection applied to
-every system). A satellite is declared locked from its CN0 — referred to a one-code-block
+every signal). A satellite is declared locked from its CN0 — referred to a one-code-block
 record, so an `N`-block record locks at `10·log10(N)` dB less — against
 `code_lock_cn0_threshold` (`nothing` ⇒ each signal's
 `GNSSReceiver.get_default_code_lock_cn0_threshold`, 30 dB-Hz), and contributes to the PVT
@@ -508,21 +530,21 @@ documents how epochs are timed. RINEX output is independent of `extract`, so a c
 payload does not disturb it.
 
 The downconvert-and-correlator backend is auto-selected from the sample element type:
-`Complex{Int16}` inputs use Tracking's fast integer backend when `max_meas` (the front-end
-full-scale, e.g. `2^11` for a 12-bit ADC) is given, and otherwise fall back to the float
-CPU backend (logged once); every other element type uses the float CPU backend and ignores
-`max_meas`. Pass `downconvert_and_correlator` to override the choice.
+`Complex{Int16}` inputs use Tracking's fast integer backend when `max_sample_amplitude` (the
+front-end full-scale, e.g. `2^11` for a 12-bit ADC) is given, and otherwise fall back to the
+float CPU backend (logged once); every other element type uses the float CPU backend and
+ignores `max_sample_amplitude`. Pass `downconvert_and_correlator` to override the choice.
 """
 function receive(
     measurement_channel::SignalChannel,
-    systems,
+    signals,
     sampling_freq;
     intermediate_frequency = 0.0Hz,
     kwargs...,
 )
     receive(
         (measurement_channel,),
-        (systems,),
+        (signals,),
         sampling_freq;
         intermediate_frequencies = (intermediate_frequency,),
         kwargs...,
@@ -531,23 +553,23 @@ end
 
 function receive(
     measurement_channels::Tuple{Vararg{SignalChannel}},
-    systems_per_band::Tuple,
+    signals_per_band::Tuple,
     sampling_freq;
     num_ants::NumAnts{N} = NumAnts(1),
     intermediate_frequencies::Tuple = map(_ -> 0.0Hz, measurement_channels),
-    acquire_every = 10s,
+    acquisition_interval = 10s,
     # PRNs to acquire. `nothing` ⇒ each constellation's default range; a per-GNSS
     # `NamedTuple`/`Dict` keyed by `get_constellation_id` (`(GPS = …, Galileo = …)`);
-    # or a plain collection applied to every system. Each system's search is further
+    # or a plain collection applied to every signal. Each signal's search is further
     # restricted to the PRNs that broadcast its signal (see `broadcasting_prns`).
     prns = nothing,
     # Front-end full-scale, used only to auto-select and size the integer backend for
-    # `Complex{Int16}` measurements; omit it to fall back to the float backend. Ignored
-    # for float samples, and when `downconvert_and_correlator` is given — an explicit
-    # integer correlator already carries its own full-scale (built as
-    # `Int16ThreadedDownconvertAndCorrelator(max_meas)`), so there is nothing left for
-    # this keyword to configure.
-    max_meas = nothing,
+    # `Complex{Int16}` measurements; omit it to fall back to the float backend. Ignored for
+    # float samples, and when `downconvert_and_correlator` is given — an explicit integer
+    # correlator already carries its own full-scale (built as
+    # `Int16ThreadedDownconvertAndCorrelator(max_sample_amplitude)`), so there is nothing
+    # left for this keyword to configure.
+    max_sample_amplitude = nothing,
     # `nothing` ⇒ auto-select from the sample element type (integer backend for
     # `Complex{Int16}`, float CPU backend otherwise); see `default_downconvert_and_correlator`.
     downconvert_and_correlator = nothing,
@@ -579,11 +601,11 @@ function receive(
 ) where {N}
     n_bands = length(measurement_channels)
     (
-        length(systems_per_band) == n_bands &&
+        length(signals_per_band) == n_bands &&
         length(intermediate_frequencies) == n_bands
     ) || throw(
         ArgumentError(
-            "measurement_channels, systems_per_band and intermediate_frequencies must " *
+            "measurement_channels, signals_per_band and intermediate_frequencies must " *
             "have equal length",
         ),
     )
@@ -596,14 +618,14 @@ function receive(
         isnothing(downconvert_and_correlator) ?
         default_downconvert_and_correlator(
             eltype(eltype(first(measurement_channels))),
-            max_meas,
+            max_sample_amplitude,
         ) : downconvert_and_correlator
 
-    # Normalise the systems band-by-band and derive each band's key up front.
-    band_systems = map(as_systems, systems_per_band)
-    band_keys = map(s -> get_band_id(system_band(first(s))), band_systems)
+    # Normalise the signals band-by-band and derive each band's key up front.
+    band_signals = map(as_signals, signals_per_band)
+    band_keys = map(s -> get_band_id(signal_band(first(s))), band_signals)
 
-    # Acquisition Doppler resolution derived per system from the carrier loops'
+    # Acquisition Doppler resolution derived per signal from the carrier loops'
     # *pull-in range* (bin = 2·margin·pull_in), so the worst-case post-acquisition
     # residual lands inside the loop's capture range; a smaller `pull_in_margin`
     # gives finer bins. The pull-in depends on the scalar loop a satellite runs fresh
@@ -611,10 +633,10 @@ function receive(
     # same in both modes, since `VectorPLLAndDLL` wraps it until the navigation filter
     # takes the satellite over.
     pull_in_margin = 0.5
-    band_acq_doppler_resolutions = map(band_systems) do systems
-        map(systems) do system
+    band_acq_doppler_resolutions = map(band_signals) do signals
+        map(signals) do signal
             2 * pull_in_margin *
-            carrier_doppler_pull_in_range(SCALAR_DOPPLER_ESTIMATOR, ranging_signal(system))
+            carrier_doppler_pull_in_range(SCALAR_DOPPLER_ESTIMATOR, ranging_signal(signal))
         end
     end
 
@@ -624,9 +646,10 @@ function receive(
 
     # Per-band acquisition plans and buffer sizes (each band is validated as
     # single-band by `plan_band_acquisition`).
-    setups = map(band_systems, band_acq_doppler_resolutions) do systems, acq_doppler_resolutions
-        plan_band_acquisition(systems, sampling_freq, acq_doppler_resolutions; prns)
-    end
+    setups =
+        map(band_signals, band_acq_doppler_resolutions) do signals, acq_doppler_resolutions
+            plan_band_acquisition(signals, sampling_freq, acq_doppler_resolutions; prns)
+        end
     # One acquisition-plan NamedTuple across all bands, keyed by group key (unique
     # across bands). `merge` of the per-band NamedTuples flattens them.
     acq_plans = merge(map(s -> s[2], setups)...)
@@ -638,7 +661,7 @@ function receive(
         map((ch, s) -> SampleBuffer(eltype(eltype(ch)), s[3]), measurement_channels, setups),
     )
     initial_state = ReceiverState(
-        band_systems,
+        band_signals,
         buffers;
         num_ants,
         vector_tracking,
@@ -668,7 +691,7 @@ function receive(
         isnothing(config) ? nothing :
         RinexLogger(
             config,
-            band_systems,
+            band_signals,
             intermediate_frequencies,
             sampling_freq;
             approximate_year,
@@ -699,12 +722,12 @@ function receive(
                     previous_state,
                     acq_plans,
                     measurements,
-                    band_systems,
+                    band_signals,
                     sampling_freq,
                     intermediate_frequencies;
                     downconvert_and_correlator = resolved_dc,
                     num_ants,
-                    acquire_every,
+                    acquisition_interval,
                     acq_pfa,
                     pvt_update_interval,
                     time_in_lock_before_calculating_pvt,
@@ -722,7 +745,12 @@ function receive(
                 # (~kHz), far more often than consumers — GUI, PVT solve, logger,
                 # `save_data` — need it.
                 state = state_ref[]
-                if should_emit(state, previous_state, last_output_ref[], pvt_update_interval)
+                if should_emit(
+                    state,
+                    previous_state,
+                    last_output_ref[],
+                    pvt_update_interval,
+                )
                     # A closed `data_channel` means the consumers are gone (e.g. the user
                     # quit the GUI, which closes its channel and so ours): end the run
                     # quietly rather than letting the `InvalidStateException` escape as an

@@ -14,7 +14,7 @@ struct EigenBeamformer{N} <: AbstractPostCorrFilter
     covariance::SMatrix{N,N,ComplexF64}
     counter::Int
     calc_new_every::Int
-    beamformer::SVector{N,ComplexF64}
+    weights::SVector{N,ComplexF64}
 end
 
 """
@@ -36,21 +36,21 @@ end
 function TrackingLoops.update(filter::EigenBeamformer{N}, prompt) where {N}
     covariance = filter.covariance + prompt * prompt'
     counter = filter.counter + 1
-    beamformer = filter.beamformer
+    weights = filter.weights
     if counter % filter.calc_new_every == 0
         U = eigvecs(covariance)
         signal_space = U[:, N]
-        beamformer = signal_space / signal_space[N]
+        weights = signal_space / signal_space[N]
         covariance = zero(covariance)
     end
-    EigenBeamformer(covariance, counter, filter.calc_new_every, beamformer)
+    EigenBeamformer(covariance, counter, filter.calc_new_every, weights)
 end
 
 # Tracking combines the antennas itself (`wᴴ·b`) rather than calling the filter, so
 # that the C/N₀ path can reduce the signal's measured noise covariance through the same
 # weights (`N₀ = wᴴR̂w`). The weights are the eigen-beamformer's own state, so declaring
 # them is the whole of the contract — and it is scale-free: `R̂` carries the antennas'
-# relative noise scale, so the reported C/N₀ no longer depends on the last-element
+# relative noise scale, so the reported C/N₀ does not depend on the last-element
 # normalisation `TrackingLoops.update` applies.
 TrackingLoops.get_weights(filter::EigenBeamformer{N}, ::NumAnts{N}) where {N} =
-    filter.beamformer
+    filter.weights
