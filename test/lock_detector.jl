@@ -2,10 +2,10 @@
 # to, so a record of this length is credited exactly `cn0_threshold` (no relaxation).
 const REFERENCE_T = 1u"ms"
 
-# The absolute timings this receiver used before the detectors' evidence counts were scaled to
-# the code period, reproduced by passing the equivalent code-period counts — so a test can
-# assert that the old configuration fails where the new one holds.
-old_absolute_code_kwargs(code_period) = (
+# Absolute timings (80 ms warm-up, a single 200 ms dwell) in place of the detectors'
+# evidence counts in code periods, reproduced by passing the equivalent code-period counts —
+# so a test can assert that they fail where the code-period counts hold.
+absolute_code_kwargs(code_period) = (
     warm_up_code_periods = round(Int, ustrip(u"s", 80u"ms") / ustrip(u"s", code_period)),
     out_of_lock_code_periods = round(Int, ustrip(u"s", 200u"ms") / ustrip(u"s", code_period)),
     # A single unstaged dwell: no pull-in credit at all.
@@ -121,13 +121,13 @@ end
 end
 
 @testset "Ranging readiness is a separate, later latch than the dwell stage" begin
-    # The two questions have different natural timescales and one threshold cannot serve both.
-    # `pulled_in` may fire as soon as the C/N0 deficit clears, so a fade is caught on the
-    # steady-state timescale; ranging must wait for the CODE LOOP, which is far slower. On BPSK
-    # the prompt only loses `1 − |Δτ|`, so a GPS L1 C/A satellite looks healthy almost at once
-    # while its DLL (`1/B_L` = 1 s) is still walking the handover error in: measured residual
-    # code phase after 200 ms of clean evidence is 0.16-0.20 chip (47-59 m of pseudorange
-    # error) at 34 to 38 dBHz, versus 0.02-0.11 chip (6-32 m) after 600 ms.
+    # The two questions have different natural timescales and one threshold cannot serve
+    # both. `pulled_in` may fire as soon as the C/N0 deficit clears, so a fade is caught on
+    # the steady-state timescale; ranging must wait for the CODE LOOP, which is far slower.
+    # On BPSK the prompt only loses `1 − |Δτ|`, so a GPS L1 C/A satellite looks healthy
+    # almost at once while its DLL (`1/B_n` = 1 s) is still walking the handover error in:
+    # measured residual code phase after 200 ms of clean evidence is 0.16-0.20 chip (47-59 m
+    # of pseudorange error) at 34 to 38 dBHz, versus 0.02-0.11 chip (6-32 m) after 600 ms.
     dwell = GNSSReceiver.LockDwell(;
         reference_integration_time = GNSSReceiver.primary_code_period(GPSL1CA()),
     )
@@ -229,7 +229,7 @@ end
     # `time_in_lock_before_calculating_pvt` — `time_in_lock` accumulates from the handover at the
     # same rate as `elapsed`, so the backstop costs no time to first fix there at all.
     @test healthy.ranging_pull_in_time_threshold ≈ 2u"s"
-    # Two code-loop time constants (`1/B_L` = 1 s for TrackingLoops' 1 Hz DLL): the loop has
+    # Two code-loop time constants (`1/B_n` = 1 s for TrackingLoops' 1 Hz DLL): the loop has
     # had over three times the elapsed time the evidence path needs.
     @test healthy.ranging_pull_in_time_threshold ≈ 2 * 1u"s"
 
@@ -732,18 +732,18 @@ end
     @test GNSSReceiver.is_below_cn0_threshold(detector, minus_inf_cn0, 20 * REFERENCE_T)
 end
 
-@testset "CodeLockDetector survives the handover transient it used to fail" begin
-    # The bug the code-period dwell and the staging exist to fix, reduced to a deterministic
-    # regression. A marginal satellite reads below its true C/N0 through the handover, because
-    # the prompt sits off the correlation peak until the loops have pulled the coarse
-    # acquisition estimate in. Measured on synthetic handovers at this receiver's own
-    # worst-case residual under TrackingLoops 5, the peak accumulated out-of-lock demand for a
-    # satellite the receiver should keep reaches 0.51 s on GPS L1C-D at 31 dBHz and 320 ms on
-    # GPS L1 C/A at 32 dBHz — against the 200 ms the receiver once allowed on every signal.
+@testset "CodeLockDetector survives the handover transient" begin
+    # What the code-period dwell and the staging are for, as a deterministic case. A
+    # marginal satellite reads below its true C/N0 through the handover, because the prompt
+    # sits off the correlation peak until the loops have pulled the coarse acquisition
+    # estimate in. Measured on synthetic handovers at this receiver's own worst-case
+    # residual, the peak accumulated out-of-lock demand for a satellite the receiver should
+    # keep reaches 0.51 s on GPS L1C-D at 31 dBHz and 320 ms on GPS L1 C/A at 32 dBHz — more
+    # than an absolute 200 ms dwell allows.
     #
-    # Replayed here on a 10 ms code, where that absolute 200 ms dwell is only 20 code periods:
-    # a satellite 4 dB under threshold for 1 s is dropped by that configuration and held by
-    # the current one, whose 200-code-period dwell is 2 s here.
+    # Replayed here on a 10 ms code, where that absolute 200 ms dwell is only 20 code
+    # periods: a satellite 4 dB under threshold for 1 s is dropped by it and held by the
+    # 200-code-period dwell, which is 2 s here.
     code_period = GNSSReceiver.primary_code_period(GPSL1C_D())
     @test code_period ≈ 10u"ms"
     transient_cn0 = 26u"dBHz"
@@ -756,7 +756,7 @@ end
     absolute = GNSSReceiver.CodeLockDetector(;
         cn0_threshold = 30u"dBHz",
         reference_integration_time = code_period,
-        old_absolute_code_kwargs(code_period)...,
+        absolute_code_kwargs(code_period)...,
     )
     # On a 10 ms code the 200-code-period steady-state dwell already outlasts the 600 ms
     # handover allowance, so the floor makes the two stages one.
@@ -768,8 +768,8 @@ end
         scaled = GNSSReceiver.update(scaled, transient_cn0, code_period, 10u"ms")
         absolute = GNSSReceiver.update(absolute, transient_cn0, code_period, 10u"ms")
     end
-    @test !GNSSReceiver.is_in_lock(absolute)   # the old configuration drops it
-    @test GNSSReceiver.is_in_lock(scaled)      # the new one holds it
+    @test !GNSSReceiver.is_in_lock(absolute)   # the absolute dwell drops it
+    @test GNSSReceiver.is_in_lock(scaled)      # the code-period dwell holds it
 
     # Recovery: 0.2 s of out-of-lock time to pay back (the first 0.8 s fell in the warm-up),
     # then `confirm_code_periods` (200, i.e. 2 s here) of uninterrupted good evidence.
@@ -836,9 +836,9 @@ end
 # so both estimators reach the truth here; in a real loop the residual phase noise shrinks
 # the prompt and costs a fraction of a dB near threshold (see `CodeLockDetector`).
 #
-# Two estimators are exercised: Tracking's per-signal default (`NoiseRefCN0Estimator` as of
-# Tracking 7 — what the receiver actually runs on), and the `MomentsCN0Estimator` that used
-# to be the default. Fed the identical prompt stream, so anything that holds for both is a
+# Two estimators are exercised: Tracking's per-signal default (`NoiseRefCN0Estimator`, what
+# the receiver actually runs on), and the `MomentsCN0Estimator`, which infers its floor from
+# the prompts. Fed the identical prompt stream, so anything that holds for both is a
 # property of the detector rather than of one estimator's normalization. Passed as a
 # zero-argument factory because both buffer into a mutable array that must not be shared
 # between realizations.
@@ -994,7 +994,7 @@ end
         # A genuine N-block record at the same CN0 — the amplitude grows with the record,
         # and the per-record divisor grows with it — lands on the same truth rather than on
         # N times it. That is what makes the number the detector credits `T` to a real CN0
-        # under the new default as much as under the old one.
+        # under this estimator as much as under the moment ratio.
         folded = synthetic_tracked_signal(
             30.0dBHz,
             num_blocks,

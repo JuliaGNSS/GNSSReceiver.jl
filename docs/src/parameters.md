@@ -128,26 +128,24 @@ keeps the number meaning the same thing for the default one-block cadence and st
 defined for pilot signals, which have no bit rate.
 
 The CN0 itself is estimated by Tracking, whose default estimator is the measured noise
-reference (`NoiseRefCN0Estimator`) as of Tracking 7: it divides each record's prompt power
+reference (`NoiseRefCN0Estimator`): it divides each record's prompt power
 by a noise density measured by despreading the signal's own code at a randomised phase,
 through the same correlator the satellites go through, rather than inferring a floor from
 the prompt stream. The receiver provisions one such reference per tracked signal
 automatically, so nothing has to be configured for it.
 
-The threshold keeps its units and its meaning, but the statistic it is compared against is
-a better behaved one. It has no noise-only floor to clear — on pure noise the estimate is
-`-Inf dBHz` or single digits, against the moment ratio's ~27.6 dB-Hz — so a dead or falsely
-acquired channel drops out of lock promptly rather than clearing a 30 dB-Hz threshold on
-~19 % of records. And because the floor is measured rather than inferred, the number is the
-true CN0: on the ION reference recording it reads a median 1.0 dB above what the
-narrowband/wideband ratio (Tracking 6's default) reported, and up to 2.4 dB on the least
-steadily tracked satellite, whose loop phase noise that coherent estimator charged to the
-signal. The threshold defaults per signal (`GNSSReceiver.get_default_code_lock_cn0_threshold`,
-30 dB-Hz), and each satellite's `CodeLockDetector` is constructed with it; `receive` and
-`ReceiverState` take `code_lock_cn0_threshold` to trade sensitivity against it. The
-receiver state holds the one value, so under vector tracking the navigation filter's lock
-test uses the same number.
-The estimate is also what `sat_data[…].cn0` reports and what the GUI plots.
+It has no noise-only floor to clear — on pure noise the estimate is `-Inf dBHz` or single
+digits, against the moment ratio's ~27.6 dB-Hz — so a dead or falsely acquired channel drops
+out of lock promptly rather than clearing a 30 dB-Hz threshold on ~19 % of records. And
+because the floor is measured rather than inferred, the number is the true CN0: a
+narrowband/wideband ratio, which charges the loop's phase noise to the signal, reads a
+median 1.0 dB lower on the ION reference recording, and up to 2.4 dB lower on the least
+steadily tracked satellite. The threshold defaults per signal
+(`GNSSReceiver.get_default_code_lock_cn0_threshold`, 30 dB-Hz), and each satellite's
+`CodeLockDetector` is constructed with it; `receive` and `ReceiverState` take
+`code_lock_cn0_threshold` to trade sensitivity against it. The receiver state holds the one
+value, so under vector tracking the navigation filter's lock test uses the same number. The
+estimate is also what `sat_data[…].cn0` reports and what the GUI plots.
 
 ### Two stages: handover, then steady state
 
@@ -238,12 +236,11 @@ being floored at that, is unstaged: it clears outright on any favourable chunk, 
 loss already needs a consecutive run of failures far longer than any handover transient.
 
 Counted the other way round, each kind goes wrong. A dwell fixed in seconds means something
-different on every signal: the 200 ms this receiver used to allow is 200 records on GPS L1 C/A
-but only 50 on Galileo E1B and 20 on GPS L1C-D, which is why lock detection once failed on the
-slower signals while GPS L1 C/A looked fine. And a handover timing counted in code periods
-made a Galileo E1B satellite wait 2.7 s and a GPS L1C-D one 6.8 s for ranging, long after
-their loops had settled — a cost left over from when TrackingLoops sized every loop bandwidth
-as `0.018 / T`. The GPS L1 C/A timings are the same either way.
+different on every signal: 200 ms is 200 records on GPS L1 C/A but only 50 on Galileo E1B and
+20 on GPS L1C-D, too few to ride out a handover on the slower signals. And a handover timing
+counted in code periods makes a Galileo E1B satellite wait four times and a GPS L1C-D one ten
+times as long as GPS L1 C/A for ranging, although their loops settle as fast. The GPS L1 C/A
+timings are the same either way.
 
 A healthy satellite is therefore ranging-ready within `receive`'s default 2 s
 `time_in_lock_before_calculating_pvt` on GPS L1 C/A and Galileo E1B, so that gate still binds

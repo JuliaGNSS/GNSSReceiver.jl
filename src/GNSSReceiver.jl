@@ -60,13 +60,12 @@ using TrackingLoops:
 
 using Unitful: m, s, ms, Hz, dBHz, dB, °, uconvert, NoUnits
 
-# Lock-free channel primitives and SoapySDR device streaming now live in their own
-# packages (they replaced the vendored `channel.jl` / `soapy_sdr_helper.jl`). The
-# SDR streaming (`stream_data` / `SDRChannelConfig`) comes from SignalChannels'
-# SoapySDR extension, which `using SoapySDR` above loads.
-# RINEX 3.05 file formatting lives in its own receiver-agnostic package, and so does the
-# mapping of GNSSDecoder's messages and GNSSSignals' signals onto its records, in its package
-# extensions; `rinex/` is only the glue that turns receiver state into its record types.
+# Lock-free channel primitives and SoapySDR device streaming come from their own packages.
+# The SDR streaming (`stream_data` / `SDRChannelConfig`) comes from SignalChannels' SoapySDR
+# extension, which `using SoapySDR` above loads. RINEX 3.05 file formatting lives in its own
+# receiver-agnostic package, and so does the mapping of GNSSDecoder's messages and
+# GNSSSignals' signals onto its records, in its package extensions; `rinex/` is only the
+# glue that turns receiver state into its record types.
 using RINEXParser:
     RINEXParser,
     RinexDirectory,
@@ -279,7 +278,7 @@ broadcasting_prns(::Union{BeiDouB1C_D,BeiDouB1C_P,BeiDouB2aI,BeiDouB2aQ,BeiDouB2
 #   * `nothing`                       ⇒ the constellation default (`default_prns`);
 #   * a per-GNSS `NamedTuple` / `Dict` keyed by GNSSSignals' `get_constellation_id`
 #     (`:GPS`, …), falling back to the default for a constellation not listed;
-#   * any other collection            ⇒ used for every signal (backwards compatible).
+#   * any other collection            ⇒ used for every signal.
 requested_prns(::Nothing, signal) = default_prns(signal)
 requested_prns(prns::Union{NamedTuple,AbstractDict}, signal) =
     get(prns, get_constellation_id(signal), default_prns(signal))

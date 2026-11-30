@@ -1,16 +1,14 @@
-# Precompile workload (PrecompileTools). A first `receive` on a fresh session
-# costs ~18 s of compilation on a workstation and three to four times that on
-# an embedded ARM host — the hardware-correlator harness in issue #107 spends
-# 43 s warming the pipeline up before it dares to start the stream, and the
-# paths the warm-up misses then compile live, each stall holding every tracking
-# loop open. Running the standard pipeline here, on a short burst of noise
-# through the integer and the float sample paths, moves that cost into
-# `Pkg.precompile`. Nothing is detected, which is the point: acquisition, the
-# tracking pass, lock detection, the decode consumer and the PVT cadence gate
-# all execute, and nothing depends on a signal. The pipeline is specialised on
-# the signal tuple, so it runs for one signal, for the two default
-# constellations in one band, for vector tracking on one signal, and for two
-# bands in lock-step.
+# Precompile workload (PrecompileTools). A first `receive` on a fresh session costs ~18 s of
+# compilation on a workstation and three to four times that on an embedded ARM host — a
+# hardware-correlator harness there spends 43 s warming the pipeline up before it dares to
+# start the stream, and the paths the warm-up misses then compile live, each stall holding
+# every tracking loop open. Running the standard pipeline here, on a short burst of noise
+# through the integer and the float sample paths, moves that cost into `Pkg.precompile`.
+# Nothing is detected, which is the point: acquisition, the tracking pass, lock detection,
+# the decode consumer and the PVT cadence gate all execute, and nothing depends on a signal.
+# The pipeline is specialised on the signal tuple, so it runs for one signal, for the two
+# default constellations in one band, for vector tracking on one signal, and for two bands
+# in lock-step.
 using PrecompileTools: @setup_workload, @compile_workload
 
 function _precompile_noise_channel(T, num_samples, num_chunks)

@@ -10,7 +10,7 @@ struct GUIData{S<:SatelliteDataOfInterest}
     vt::Union{Nothing,VTStatus}
 end
 
-# Back-compat / convenience: GUI data built without VT status defaults to disabled.
+# GUI data without a VT status: vector tracking disabled.
 GUIData(
     sat_data::Dictionary{Tuple{Symbol,Int},S},
     pvt,
