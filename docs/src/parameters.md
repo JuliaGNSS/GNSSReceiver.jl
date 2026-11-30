@@ -9,21 +9,21 @@ list lives in the [`receive` docstring](@ref receive) at the bottom of the page.
 
 `receive`'s second argument selects which signals to receive:
 
-- A **single system** — one GNSS signal (`GPSL1CA()`), a [`CombinedSignal`](@ref)
-  pilot+data pair, or a tuple of these — that shares one RF band:
+- A **single signal** — a GNSS signal such as `GPSL1CA()`, or a
+  [`CombinedSignal`](@ref) pilot+data pair:
 
   ```julia
   receive(measurement_channel, GPSL1CA(), sampling_freq)
   ```
 
-- A **tuple of systems** sharing one RF band, fused into a single multi-GNSS PVT
+- A **tuple of signals** sharing one RF band, fused into a single multi-GNSS PVT
   solution. GPS L1 C/A and Galileo E1 both live on L1, so they can share one stream:
 
   ```julia
   receive(measurement_channel, (GPSL1CA(), GalileoE1B()), sampling_freq)
   ```
 
-  (All systems in the tuple must share one RF band; mixing bands — e.g. L1 and L5 —
+  (All signals in the tuple must share one RF band; mixing bands — e.g. L1 and L5 —
   throws.)
 
   !!! note "Galileo E1B needs a high sampling frequency — or its BOC(1,1) approximation"
@@ -35,7 +35,7 @@ list lives in the [`receive` docstring](@ref receive) at the bottom of the page.
       C/N₀ penalty).
 
 - For **several RF bands**, use the multi-band method: a tuple of measurement channels
-  (one per band), a tuple of per-band system groups and a tuple of
+  (one per band), a tuple of per-band signal groups and a tuple of
   `intermediate_frequencies`, all aligned band-by-band. Every band is fused into one
   solution with per-constellation clock biases and per-band inter-frequency biases:
 
@@ -54,17 +54,17 @@ on) and the data component (whose navigation message is decoded) together in one
 ## Acquisition
 
 Acquisition is the search that finds which satellites are visible and gives a first
-estimate of their code phase and Doppler. It re-runs at most every `acquire_every` of
-signal time. Its **coherent integration length and Doppler resolution are no longer user
-knobs** — they are derived internally, per system, from the tracking loop's carrier-Doppler
+estimate of their code phase and Doppler. It re-runs at most every `acquisition_interval` of
+signal time. Its **coherent integration length and Doppler resolution are not user
+knobs** — they are derived internally, per signal, from the tracking loop's carrier-Doppler
 *pull-in range*, so that the worst-case post-acquisition residual always lands inside the
 loop's capture range. A detection is accepted purely on a CFAR test (constant false-alarm
 rate) at a fixed internal false-alarm probability — there is no acquisition CN0 threshold.
 
 | Keyword | Default | Meaning |
 |---|---|---|
-| `acquire_every` | `10u"s"` | How often (in signal time) acquisition re-runs to look for new satellites. |
-| `prns` | `nothing` | Which PRNs to search for. `nothing` ⇒ each constellation's default range; a per-GNSS `NamedTuple`/`Dict` keyed by constellation; or a plain collection applied to every system. |
+| `acquisition_interval` | `10u"s"` | How often (in signal time) acquisition re-runs to look for new satellites. |
+| `prns` | `nothing` | Which PRNs to search for. `nothing` ⇒ each constellation's default range; a per-GNSS `NamedTuple`/`Dict` keyed by constellation; or a plain collection applied to every signal. |
 
 ### Restricting the PRN search
 
@@ -78,8 +78,8 @@ data_channel = receive(
 )
 ```
 
-A plain collection is applied to every system, and `nothing` uses each constellation's
-default range — GPS 1:32, Galileo 1:36, BeiDou 1:63. Each system's search is further
+A plain collection is applied to every signal, and `nothing` uses each constellation's
+default range — GPS 1:32, Galileo 1:36, BeiDou 1:63. Each signal's search is further
 restricted to the PRNs that actually broadcast its signal (GPS L5/L2C to the blocks that
 carry them; BeiDou B1C/B2a/B2b to the BDS-3 MEO/IGSO range 19-50).
 
@@ -90,12 +90,12 @@ carry them; BeiDou B1C/B2a/B2b to the BDS-3 MEO/IGSO range 19-50).
 | `num_ants` | `NumAnts(1)` | Number of antenna channels. Must match the columns of the measurement channel(s). |
 | `intermediate_frequency` / `intermediate_frequencies` | `0.0u"Hz"` | Intermediate frequency of the incoming samples (single-band `intermediate_frequency`; a tuple `intermediate_frequencies` for the multi-band method). |
 | `downconvert_and_correlator` | auto (by element type) | The correlator backend. `nothing` auto-selects: Tracking's fast integer backend for `Complex{Int16}` samples, the float `CPUThreadedDownconvertAndCorrelator()` otherwise. Pass one explicitly to override. |
-| `max_meas` | `nothing` | Front-end full-scale (largest `\|real\|`/`\|imag\|` of any sample, e.g. `2^11` for a 12-bit ADC). **Required** for `Complex{Int16}` samples (the integer backend); ignored for float samples or when `downconvert_and_correlator` is given. |
+| `max_sample_amplitude` | `nothing` | Front-end full-scale (largest `\|real\|`/`\|imag\|` of any sample, e.g. `2^11` for a 12-bit ADC). **Required** for `Complex{Int16}` samples (the integer backend); ignored for float samples or when `downconvert_and_correlator` is given. |
 
 The correlator backend is auto-selected from the sample element type: `Complex{Int16}`
-recordings use Tracking's fast integer downconvert-and-correlator (which needs `max_meas`),
+recordings use Tracking's fast integer downconvert-and-correlator (which needs `max_sample_amplitude`),
 and every other element type uses the float `CPUThreadedDownconvertAndCorrelator()`. You can
-therefore either pass `Complex{Int16}` samples with `max_meas`, or read integer recordings
+therefore either pass `Complex{Int16}` samples with `max_sample_amplitude`, or read integer recordings
 as `ComplexF32` (`read_uint8_iq_file(...; center = 127.5, type = ComplexF32)`) to use the
 float backend with no full-scale value. See [Getting Started](@ref).
 
@@ -123,9 +123,9 @@ The CN0 threshold is referred to a record spanning **one primary code period**, 
 decides detectability is the post-integration SNR `CN0 · T` rather than CN0 on its own.
 When tracking integrates over `N` code blocks per record, a satellite therefore holds lock
 at `10·log10(N)` dB less CN0 — 3 dB at two blocks — since the longer coherent integration
-recovers exactly that much. Anchoring to the code period rather than to the symbol period
+recovers exactly that much. Anchoring to the code period rather than to the bit period
 keeps the number meaning the same thing for the default one-block cadence and stays
-defined for pilot signals, which have no data rate.
+defined for pilot signals, which have no bit rate.
 
 The CN0 itself is estimated by Tracking, whose default estimator is the measured noise
 reference (`NoiseRefCN0Estimator`) as of Tracking 7: it divides each record's prompt power

@@ -4,8 +4,8 @@
     Complex{Int16},
 ]
     sampling_freq = 5e6Hz
-    system = GPSL1CA()
-    key = get_signal_id(system)
+    signal = GPSL1CA()
+    key = get_signal_id(signal)
     num_samples = 20000
     num_ants = 4
 
@@ -32,14 +32,14 @@
     end
 
     # The `Complex{Int16}` variant auto-selects Tracking's integer backend, which needs
-    # `max_meas`; the noise is `round.(randn) * 512`, so `2^12` covers its full-scale.
-    # `max_meas` is ignored for the float element types.
+    # `max_sample_amplitude`; the noise is `round.(randn) * 512`, so `2^12` covers its
+    # full-scale. `max_sample_amplitude` is ignored for the float element types.
     data_channel = receive(
         measurement_channel,
-        system,
+        signal,
         sampling_freq;
         num_ants = NumAnts(num_ants),
-        max_meas = 2^12,
+        max_sample_amplitude = 2^12,
     )
 
     GNSSReceiver.consume_channel(data_channel) do data
@@ -48,7 +48,7 @@
     end
 end
 
-@testset "Rejects a pilot-only (non-decodable) system" begin
+@testset "Rejects a pilot-only (non-decodable) signal" begin
     # A bare pilot carries no navigation data, so it has no decoder and must be
     # rejected up front rather than failing deep in decoder construction.
     @test_throws ArgumentError GNSSReceiver.ReceiverState(
@@ -80,7 +80,7 @@ end
     @test GNSSReceiver.is_decodable(GNSSReceiver.CombinedSignal(GPSL5Q(), GPSL5I()))
 end
 
-@testset "Rejects systems spanning more than one RF band" begin
+@testset "Rejects signals spanning more than one RF band" begin
     # One sample stream carries one carrier, so a genuinely un-tunable mix must be
     # rejected — while signals of different constellations sharing a carrier are fine.
     @test isnothing(GNSSReceiver.assert_single_band((GPSL1CA(), GalileoE1B())))
@@ -113,10 +113,10 @@ end
 
 @testset "Receive with a custom extract hook" begin
     sampling_freq = 5e6Hz
-    system = GPSL1CA()
+    signal = GPSL1CA()
     num_samples = 20000
     num_ants = 4
-    max_meas = 2^12
+    max_sample_amplitude = 2^12
 
     measurement_channel = make_noise_channel(Complex{Int16}, num_samples, num_ants)
 
@@ -129,10 +129,10 @@ end
     # the 80 ms noise run yields a real sequence rather than a single snapshot.
     data_channel = receive(
         measurement_channel,
-        system,
+        signal,
         sampling_freq;
         num_ants = NumAnts(num_ants),
-        max_meas,
+        max_sample_amplitude,
         pvt_update_interval = 4u"ms",
         extract = my_extract,
     )
@@ -153,10 +153,10 @@ end
 
 @testset "Receive falls back to a runtime call for a non-inferrable extract" begin
     sampling_freq = 5e6Hz
-    system = GPSL1CA()
+    signal = GPSL1CA()
     num_samples = 20000
     num_ants = 4
-    max_meas = 2^12
+    max_sample_amplitude = 2^12
 
     measurement_channel = make_noise_channel(Complex{Int16}, num_samples, num_ants)
 
@@ -169,10 +169,10 @@ end
 
     data_channel = receive(
         measurement_channel,
-        system,
+        signal,
         sampling_freq;
         num_ants = NumAnts(num_ants),
-        max_meas,
+        max_sample_amplitude,
         extract = opaque_extract,
     )
 
@@ -244,7 +244,7 @@ end
     @test GNSSReceiver.is_sat_in_lock_at(states, 1)
     @test !GNSSReceiver.is_sat_in_lock_at(states, 99)
     coasting = sat_state(GNSSReceiver.set_out_of_lock(ready_code_detector()))
-    coasting = @set coasting.in_vt_loop = true
+    coasting = @set coasting.vector_controlled = true
     coasted_states = Dictionary([1], [coasting])
     @test GNSSReceiver.is_sat_ranging_ready_at(coasted_states, 1)
     @test !GNSSReceiver.is_sat_in_lock_at(coasted_states, 1)

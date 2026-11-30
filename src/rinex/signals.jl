@@ -14,19 +14,19 @@
 # receiver's own correction to state, here with the sign RTKLIB writes.
 const BDS_PILOT_PHASE_CORRECTIONS = Dict(('C', "L1P") => 0.25, ('C', "L5P") => 0.25)
 
-# The correction [cycles] that aligns the carrier phase `code` of `system` with its band's
-# reference signal, `nothing` where it needs none (the reference itself, or a code Table A23
-# aligns with "None").
-function rinex_phase_shift(system::Char, code::AbstractString)
-    correction = phase_correction(system, code)
+# The correction [cycles] that aligns the carrier phase `code` of `satellite_system` with
+# its band's reference signal, `nothing` where it needs none (the reference itself, or a
+# code Table A23 aligns with "None").
+function rinex_phase_shift(satellite_system::Char, code::AbstractString)
+    correction = phase_correction(satellite_system, code)
     if isnothing(correction)
-        haskey(BDS_PILOT_PHASE_CORRECTIONS, (system, code)) || throw(
+        haskey(BDS_PILOT_PHASE_CORRECTIONS, (satellite_system, code)) || throw(
             ArgumentError(
-                "RINEX 3.05 Table A23 gives no phase alignment for $system $code, so its " *
-                "carrier phase cannot be written",
+                "RINEX 3.05 Table A23 gives no phase alignment for $satellite_system " *
+                "$code, so its carrier phase cannot be written",
             ),
         )
-        return BDS_PILOT_PHASE_CORRECTIONS[(system, code)]
+        return BDS_PILOT_PHASE_CORRECTIONS[(satellite_system, code)]
     end
     iszero(correction) ? nothing : correction
 end
@@ -41,21 +41,22 @@ rinex_obs_codes(signal) =
 # namespace, keyed by `signal_group_key`): the observation codes its observables are written
 # under, and the constants that turn tracking state into those observables.
 struct RinexSignalLayout
-    system::Char
+    satellite_system::Char
     codes::RinexObsCodes
     # The signal the group ranges on. Needed to rebuild the transmit time of a satellite from
     # its tracking state, whose code and carrier terms scale with this signal's frequencies.
     signal::AbstractGNSSSignal
-    carrier_frequency::Float64
-    # Receiver intermediate frequency of this signal's band: the tracked carrier phase
+    # [Hz]
+    center_frequency::Float64
+    # Receiver intermediate frequency [Hz] of this signal's band: the tracked carrier phase
     # advances at `carrier_doppler + interm_freq`, so the IF ramp has to come back out to
     # leave the Doppler-only phase RINEX wants.
-    interm_freq::Float64
+    intermediate_frequency::Float64
     # Index of the data signal among the group's tracked signals: its bit buffer and the
     # decoder fed from it resolve the Costas half-cycle of the carrier phase.
     data_index::Int
-    # Sampling frequency of this signal's band, which reading the vector loop's carrier
-    # phase correction takes (`get_carrier_phase_correction`).
+    # Sampling frequency of this signal's band, with its unit, as reading the vector loop's
+    # carrier phase correction takes it (`get_carrier_phase_correction`).
     sampling_frequency::typeof(1.0Hz)
     # The correction [cycles] that aligns the phase with its band's reference signal,
     # `nothing` where it needs none (`rinex_phase_shift`).
@@ -65,7 +66,7 @@ end
 # The `SYS / PHASE SHIFT` records of the corrections `layouts` apply, one per code.
 rinex_phase_shifts(layouts) = sort!(
     unique(
-        PhaseShift(layout.system, layout.codes.L, layout.phase_shift) for
+        PhaseShift(layout.satellite_system, layout.codes.L, layout.phase_shift) for
         layout in values(layouts) if !isnothing(layout.phase_shift)
     );
     by = shift -> (shift.system, shift.code),
@@ -73,7 +74,7 @@ rinex_phase_shifts(layouts) = sort!(
 
 # Metres per cycle of a signal's carrier — what converts between the range and phase
 # observables, and between the Doppler and the range rate.
-wavelength(layout::RinexSignalLayout) = SPEED_OF_LIGHT / layout.carrier_frequency
+wavelength(layout::RinexSignalLayout) = SPEED_OF_LIGHT / layout.center_frequency
 
 # The observation codes of the signal the receiver ranges on, or RINEXParser's reason why the
 # format cannot name it, with what to do about it here.
@@ -91,44 +92,46 @@ function ranging_obs_codes(signal)
     end
 end
 
-# Build the observation-header layout for every configured system: the header's `obs_codes`
-# (RINEXParser's `observation_codes` of the ranging signals, in band and system order) plus
+# Build the observation-header layout for every configured signal: the header's `obs_codes`
+# (RINEXParser's `observation_codes` of the ranging signals, in band and signal order) plus
 # the per-group [`RinexSignalLayout`](@ref). Every band is sampled at `sampling_freq`.
-function rinex_layout(band_systems::Tuple, interm_freqs::Tuple, sampling_freq)
-    signals = AbstractGNSSSignal[]
+function rinex_layout(band_signals::Tuple, interm_freqs::Tuple, sampling_freq)
+    ranging_signals = AbstractGNSSSignal[]
     layouts = Dict{Symbol,RinexSignalLayout}()
-    for (systems, interm_freq) in zip(band_systems, interm_freqs)
-        for system in systems
+    for (signals, interm_freq) in zip(band_signals, interm_freqs)
+        for signal in signals
             # We range on the ranging signal (the pilot of a `CombinedSignal`), so that is
             # the signal the observables belong to — and its id is the group key that
             # addresses the satellite in `track_state` and in `pvt.sats`.
-            signal = ranging_signal(system)
-            codes = ranging_obs_codes(signal)
-            system_char = RINEXParser.satellite_system(signal)
+            ranging = ranging_signal(signal)
+            codes = ranging_obs_codes(ranging)
+            satellite_system = RINEXParser.satellite_system(ranging)
             # The header declares a shared code once, so a satellite tracked on both
             # signals would give it twice in one record, which RINEX cannot hold.
             for (key, layout) in layouts
-                layout.system == system_char && layout.codes == codes && throw(
+                layout.satellite_system == satellite_system || continue
+                layout.codes == codes || continue
+                throw(
                     ArgumentError(
-                        "$key and $(get_signal_id(signal)) are both written as the " *
-                        "RINEX observations $(join(codes, ", ")) of system " *
-                        "$system_char, so a satellite tracked on both cannot be " *
+                        "$key and $(get_signal_id(ranging)) are both written as the " *
+                        "RINEX observations $(join(codes, ", ")) of satellite system " *
+                        "$satellite_system, so a satellite tracked on both cannot be " *
                         "written. Range on one of them for RINEX output.",
                     ),
                 )
             end
-            push!(signals, signal)
-            layouts[get_signal_id(signal)] = RinexSignalLayout(
-                system_char,
+            push!(ranging_signals, ranging)
+            layouts[get_signal_id(ranging)] = RinexSignalLayout(
+                satellite_system,
                 codes,
-                signal,
-                ustrip(Hz, get_center_frequency(signal)),
+                ranging,
+                ustrip(Hz, get_center_frequency(ranging)),
                 ustrip(Hz, interm_freq),
-                data_signal_index(system),
+                data_signal_index(signal),
                 float(sampling_freq),
-                rinex_phase_shift(system_char, codes.L),
+                rinex_phase_shift(satellite_system, codes.L),
             )
         end
     end
-    observation_codes(signals), layouts
+    observation_codes(ranging_signals), layouts
 end

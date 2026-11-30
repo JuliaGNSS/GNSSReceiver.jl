@@ -79,23 +79,23 @@ const ARC_UNLOCKED_TIME = 0.1
 function phase_measurable(
     accumulator,
     phase_locked,
-    in_vector_loop,
+    vector_controlled,
     signal_present,
     runtime,
 )
-    in_vector_loop && !signal_present && return false
+    vector_controlled && !signal_present && return false
     phase_locked && return true
-    (isnothing(accumulator) || in_vector_loop) && return false
+    (isnothing(accumulator) || vector_controlled) && return false
     accumulator.unlocked_time + (runtime - accumulator.runtime) < ARC_UNLOCKED_TIME
 end
 
 # Whether the arc `accumulator` continues with the carrier `polarity` measured now and the
-# satellite `in_vector_loop`. Leaving the vector loop ends it, as the correction drops to zero
-# and the phase steps by the residual; joining it does not, as the residual PLL starts at
-# zero. A known polarity the arc does not have ends it — it would move the phase by half a
-# cycle — unless no epoch was written yet, when `take_polarity!` latches it.
-function continues_arc(accumulator, polarity, in_vector_loop)
-    accumulator.in_vector_loop && !in_vector_loop && return false
+# satellite `vector_controlled`. Leaving the vector loop ends it, as the correction drops to
+# zero and the phase steps by the residual; joining it does not, as the residual PLL starts
+# at zero. A known polarity the arc does not have ends it — it would move the phase by half
+# a cycle — unless no epoch was written yet, when `take_polarity!` latches it.
+function continues_arc(accumulator, polarity, vector_controlled)
+    accumulator.vector_controlled && !vector_controlled && return false
     iszero(polarity) ||
         polarity == accumulator.polarity ||
         (iszero(accumulator.polarity) && isnan(accumulator.anchor))
@@ -126,7 +126,7 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
             # Read on every chunk, so a preamble is seen whether or not an arc is running.
             synced_at = note_decoder_sync!(logger, key, decoder, runtime)
             estimator_state = get_doppler_estimator_state(sat_state)
-            in_vector_loop = carrier_loop_stage(estimator_state) == VECTOR_LOOP
+            vector_controlled = carrier_loop_stage(estimator_state) == VECTOR_LOOP
             phase_locked = TrackingLoops.phase_locked(estimator_state)
             signal_present =
                 ustrip(estimate_cn0(sat_state, RANGING_SIGNAL_INDEX)) >=
@@ -136,7 +136,7 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
             measurable = phase_measurable(
                 previous,
                 phase_locked,
-                in_vector_loop,
+                vector_controlled,
                 signal_present,
                 runtime,
             )
@@ -161,7 +161,7 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
             known_polarity = arc_polarity(polarity, layout, synced_at, arc_start)
             continues =
                 !isnothing(previous) &&
-                continues_arc(previous, known_polarity, in_vector_loop)
+                continues_arc(previous, known_polarity, vector_controlled)
             if continues
                 take_polarity!(previous, known_polarity)
                 previous.unlocked_time =
@@ -173,20 +173,20 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
                     doppler,
                     runtime,
                     logger.chunk_count,
-                    layout.interm_freq,
+                    layout.intermediate_frequency,
                 )
                 previous.correction = correction
-                previous.in_vector_loop = in_vector_loop
+                previous.vector_controlled = vector_controlled
             elseif phase_locked
                 logger.accumulators[key] = CarrierPhaseAccumulator(
                     fractional,
                     doppler,
                     runtime,
                     logger.chunk_count;
-                    interm_freq = layout.interm_freq,
+                    intermediate_frequency = layout.intermediate_frequency,
                     polarity = arc_polarity(polarity, layout, synced_at, runtime),
                     correction,
-                    in_vector_loop,
+                    vector_controlled,
                 )
             end
         end
