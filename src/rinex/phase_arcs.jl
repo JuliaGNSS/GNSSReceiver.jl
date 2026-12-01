@@ -139,12 +139,12 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
             )
             measurable || continue
 
-            # `get_carrier_phase` reports the replica phase in cycles, wrapped into one
-            # cycle, as the accumulator and RINEX count it. In the vector loop the
-            # replica's phase is the NCO's, which the navigation filter sets; the
+            # Tracking counts the carrier phase the replica accumulated from the carrier
+            # Doppler, every cycle; `get_carrier_phase` reports the replica's phase wrapped
+            # into one cycle, which a new arc takes its fraction from. In the vector loop
+            # the replica's phase is the NCO's, which the navigation filter sets; the
             # correction, in cycles too, brings it onto the carrier.
-            fractional = get_carrier_phase(sat_state)
-            doppler = ustrip(Hz, get_carrier_doppler(sat_state))
+            accumulated = get_accumulated_carrier_phase(sat_state)
             correction = calc_carrier_phase_correction(track_state, group_key, prn)
             polarity = carrier_polarity(track_state, group_key, prn, layout, decoder)
 
@@ -158,20 +158,13 @@ function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
                 previous.unlocked_time =
                     phase_locked ? 0.0 :
                     previous.unlocked_time + (runtime - previous.runtime)
-                advance!(
-                    previous,
-                    fractional,
-                    doppler,
-                    runtime,
-                    logger.chunk_count,
-                    layout.intermediate_frequency,
-                )
+                advance!(previous, accumulated, runtime, logger.chunk_count)
                 previous.correction = correction
                 previous.vector_controlled = vector_controlled
             elseif phase_locked
                 logger.accumulators[key] = CarrierPhaseAccumulator(
-                    fractional,
-                    doppler,
+                    get_carrier_phase(sat_state),
+                    accumulated,
                     runtime,
                     logger.chunk_count;
                     intermediate_frequency = layout.intermediate_frequency,

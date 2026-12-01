@@ -202,60 +202,16 @@ end
 end
 
 @testset "Continuous carrier phase" begin
-    # A satellite whose Doppler ramps linearly, of which tracking only ever reports the
-    # fractional part of the replica phase. `phase` is the integral of the replica
-    # frequency (Doppler plus intermediate frequency), i.e. the truth to recover.
-    interm_freq = 1.0e5
-    doppler(t) = 2000.0 - 300.0 * t
-    phase(t) = (2000.0 + interm_freq) * t - 150.0 * t^2
-    Δt = 0.004
-
-    accumulator =
-        GNSSReceiver.CarrierPhaseAccumulator(_wrap(phase(0.0)), doppler(0.0), 0.0, 1)
+    # An arc differences Tracking's accumulated carrier phase, every cycle counted, against
+    # its value at the arc's start.
+    accumulator = GNSSReceiver.CarrierPhaseAccumulator(0.3, 1234.25, 0.0, 1)
     @test accumulator.restarted
     @test isnan(accumulator.anchor)
     @test accumulator.phase == 0.0
-
-    for chunk = 2:251
-        t = (chunk - 1) * Δt
-        GNSSReceiver.advance!(
-            accumulator,
-            _wrap(phase(t)),
-            doppler(t),
-            t,
-            chunk,
-            interm_freq,
-        )
-    end
-    t_end = 250 * Δt
+    GNSSReceiver.advance!(accumulator, 1234.25 + 42000.125, 1.0, 251)
     @test accumulator.last_chunk == 251
-    # Over 250 chunks the replica turns ~42000 times, of which the wrapped phase shows
-    # none: the accumulator has to reproduce every whole cycle, and does so to
-    # floating-point precision.
-    @test accumulator.phase ≈ phase(t_end) - interm_freq * t_end atol = 1e-9
-
-    # The same at a Doppler large enough that a chunk spans many whole cycles, which is
-    # where a naive unwrap of the fractional phase alone would fail outright.
-    fast_doppler(t) = 5000.0 + 100.0 * t
-    fast_phase(t) = 5000.0 * t + 50.0 * t^2
-    accumulator = GNSSReceiver.CarrierPhaseAccumulator(
-        _wrap(fast_phase(0.0)),
-        fast_doppler(0.0),
-        0.0,
-        1,
-    )
-    for chunk = 2:251
-        t = (chunk - 1) * Δt
-        GNSSReceiver.advance!(
-            accumulator,
-            _wrap(fast_phase(t)),
-            fast_doppler(t),
-            t,
-            chunk,
-            0.0,
-        )
-    end
-    @test accumulator.phase ≈ fast_phase(t_end) atol = 1e-9
+    @test accumulator.runtime == 1.0
+    @test accumulator.phase == 42000.125
 end
 
 @testset "The carrier beat phase and its polarity" begin
@@ -274,24 +230,19 @@ end
     @test GNSSReceiver.carrier_beat_phase(accumulator) == accumulator.beat_phase
 
     # And carries it on: the beat phase now is the replica's, IF ramp out, with every cycle.
+    # Tracking accumulates the Doppler alone, the replica's phase the IF ramp too.
     phase(t) = (2000.0 + interm_freq) * t - 150.0 * t^2
+    accumulated(t) = 2000.0 * t - 150.0 * t^2
     accumulator = GNSSReceiver.CarrierPhaseAccumulator(
         _wrap(phase(0.0)),
-        2000.0,
+        accumulated(0.0),
         0.0,
         1;
         intermediate_frequency = interm_freq,
     )
     for chunk = 2:251
         t = (chunk - 1) * 0.004
-        GNSSReceiver.advance!(
-            accumulator,
-            _wrap(phase(t)),
-            2000.0 - 300.0 * t,
-            t,
-            chunk,
-            interm_freq,
-        )
+        GNSSReceiver.advance!(accumulator, accumulated(t), t, chunk)
     end
     @test GNSSReceiver.carrier_beat_phase(accumulator) ≈ phase(1.0) - interm_freq atol =
         1e-6
