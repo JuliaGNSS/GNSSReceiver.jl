@@ -365,14 +365,11 @@ _flatten_signals(::Tuple{}) = ()
 _flatten_signals(band_signals::Tuple) =
     (first(band_signals)..., _flatten_signals(Base.tail(band_signals))...)
 
-get_num_ants(num_ants::NumAnts{N}) where {N} = N
-
 # The post-correlation filter every satellite starts from: the eigen-beamformer for an
 # antenna array, none for a single antenna. `TrackState` takes it as the template each
 # satellite gets a copy of, and measures each signal's noise floor on the same `num_ants`
 # antennas, which the beamformer's weights reduce to the satellite's own (`N₀ = wᴴR̂w`).
-create_post_corr_filter(num_ants::NumAnts{N}) where {N} =
-    EigenBeamformer(get_num_ants(num_ants))
+create_post_corr_filter(::NumAnts{N}) where {N} = EigenBeamformer(N)
 create_post_corr_filter(::NumAnts{1}) = DefaultPostCorrFilter()
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -750,7 +747,7 @@ function gnss_receiver_gui(;
     # `receive`, not by this value.
     chunk_time = 4ms,
     run_time = 40s,
-    num_ants = NumAnts(2),
+    num_ants::NumAnts{N} = NumAnts(2),
     dev_args = first(Devices()),
     intermediate_frequency = 0.0Hz,
     gain::Union{Nothing,<:Unitful.Gain} = nothing,
@@ -761,7 +758,7 @@ function gnss_receiver_gui(;
     max_sample_amplitude = nothing,
     # RINEX 3.05 recording: `false`, `true`, or a `RinexConfig` (see `receive`).
     write_rinex::Union{Bool,RinexConfig} = false,
-)
+) where {N}
     signals = as_signals(signal)
     num_samples_per_chunk = Int(upreferred(sampling_frequency * chunk_time))
     eval_num_samples = Int(upreferred(sampling_frequency * run_time))
@@ -777,7 +774,7 @@ function gnss_receiver_gui(;
         gain,
         antenna,
     )
-    configs = ntuple(_ -> channel_config, get_num_ants(num_ants))
+    configs = ntuple(_ -> channel_config, N)
 
     data_stream, warning_channel = stream_data(
         stream_type,
