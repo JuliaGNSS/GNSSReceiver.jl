@@ -1,32 +1,32 @@
 # Continuous carrier phase
 #
-# `Tracking` reports the replica's carrier phase wrapped into one cycle; RINEX wants a
-# continuous cycle count. Between two chunks the replica advances by
-# `(carrier_doppler + interm_freq) · Δt` cycles, which the loops' Doppler predicts to far
-# better than half a cycle, so rounding the prediction onto the measured fractional change
-# recovers the whole cycles.
+# Tracking counts the carrier phase the replica accumulates from the carrier Doppler, every
+# cycle and without the intermediate frequency (`get_accumulated_carrier_phase`). An arc
+# differences that count against its value at the arc's start, and takes the fraction from
+# the replica's phase at the start, which the count, starting at zero, does not carry.
 
 """
-    CarrierPhaseAccumulator(fractional, doppler, runtime, chunk;
+    CarrierPhaseAccumulator(fractional, accumulated, runtime, chunk;
                             intermediate_frequency = 0.0, polarity = 0, correction = 0.0,
                             vector_controlled = false)
 
 Continuous carrier phase of one tracking arc of one satellite, in cycles, against the
-receiver's oscillator (`update_clock_phase!` takes its drift out). Advanced once per processed
-chunk by [`advance!`](@ref). When an arc ends and a new one starts is set out in
-`phase_arcs.jl`; each new arc's first epoch carries the loss-of-lock indicator.
+receiver's oscillator (`update_clock_phase!` takes its drift out), started from the
+replica's fractional phase `fractional` and Tracking's accumulated carrier phase
+`accumulated` at receiver time `runtime`. Advanced once per processed chunk by
+[`advance!`](@ref). When an arc ends and a new one starts is set out in `phase_arcs.jl`;
+each new arc's first epoch carries the loss-of-lock indicator.
 """
 mutable struct CarrierPhaseAccumulator
-    # Last fractional replica phase [cycles] and carrier Doppler [Hz] — the state the next
-    # advance is measured against.
-    fractional::Float64
-    doppler::Float64
+    # Tracking's accumulated carrier phase [cycles] at the arc's start.
+    accumulated_start::Float64
+    # Receiver time [s] of the chunk this arc was last advanced on.
     runtime::Float64
     # Index of the chunk this arc was last advanced on, so an arc that ended (the satellite
     # was not advanced on the current chunk) is recognised without comparing times.
     last_chunk::Int
-    # Continuous Doppler-only phase advance since this arc started [cycles]: the replica
-    # advance with the intermediate-frequency ramp taken back out.
+    # The carrier phase the replica accumulated from the carrier Doppler since this arc
+    # started [cycles].
     phase::Float64
     # The carrier beat phase [cycles] at the arc's start: the replica's fractional phase with
     # the IF ramp taken out, so it is measured against the receiver's oscillator as every
@@ -57,7 +57,7 @@ end
 
 CarrierPhaseAccumulator(
     fractional,
-    doppler,
+    accumulated,
     runtime,
     chunk;
     intermediate_frequency = 0.0,
@@ -65,8 +65,7 @@ CarrierPhaseAccumulator(
     correction = 0.0,
     vector_controlled = false,
 ) = CarrierPhaseAccumulator(
-    fractional,
-    doppler,
+    accumulated,
     runtime,
     chunk,
     0.0,
@@ -86,32 +85,15 @@ carrier_beat_phase(acc::CarrierPhaseAccumulator) =
     acc.beat_phase + acc.phase + acc.correction + (acc.polarity < 0 ? 0.5 : 0.0)
 
 """
-    advance!(acc::CarrierPhaseAccumulator, fractional, doppler, runtime, chunk, interm_freq)
+    advance!(acc::CarrierPhaseAccumulator, accumulated, runtime, chunk)
 
-Advance `acc` to `chunk`, which ended at `runtime` with fractional replica phase `fractional`
-(cycles) and carrier Doppler `doppler` (Hz). Returns `acc`.
+Advance `acc` to `chunk`, which ended at `runtime` with Tracking's accumulated carrier phase
+`accumulated` (cycles). Returns `acc`.
 """
-function advance!(
-    acc::CarrierPhaseAccumulator,
-    fractional,
-    doppler,
-    runtime,
-    chunk,
-    interm_freq,
-)
-    Δt = runtime - acc.runtime
-    # Predicted replica advance over the chunk, trapezoidal in the Doppler so that a linearly
-    # changing Doppler is integrated exactly.
-    predicted = (0.5 * (acc.doppler + doppler) + interm_freq) * Δt
-    # Measured fractional change; `round` supplies the whole cycles a wrapped phase cannot
-    # carry (and absorbs the wrap itself, so no separate unwrapping step is needed).
-    fractional_change = fractional - acc.fractional
-    advance = fractional_change + round(predicted - fractional_change)
-    # Only the Doppler tracks the changing range, so the IF ramp comes back out. The
+function advance!(acc::CarrierPhaseAccumulator, accumulated, runtime, chunk)
+    # Only the Doppler tracks the changing range, which is what Tracking counts. The
     # oscillator's drift stays in, alike for every satellite (`update_clock_phase!`).
-    acc.phase += advance - interm_freq * Δt
-    acc.fractional = fractional
-    acc.doppler = doppler
+    acc.phase = accumulated - acc.accumulated_start
     acc.runtime = runtime
     acc.last_chunk = chunk
     acc

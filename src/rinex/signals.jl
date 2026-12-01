@@ -48,9 +48,9 @@ struct RinexSignalLayout
     signal::AbstractGNSSSignal
     # [Hz]
     center_frequency::Float64
-    # Receiver intermediate frequency [Hz] of this signal's band: the tracked carrier phase
-    # advances at `carrier_doppler + interm_freq`, so the IF ramp has to come back out to
-    # leave the Doppler-only phase RINEX wants.
+    # Receiver intermediate frequency [Hz] of this signal's band: the replica's carrier
+    # phase advances at `carrier_doppler + interm_freq`, so an arc takes the IF ramp out of
+    # the replica's phase it starts from, to measure it against the receiver's oscillator.
     intermediate_frequency::Float64
     # Index of the data signal among the group's tracked signals: its bit synchronizer and
     # the decoder fed from it resolve the Costas half-cycle of the carrier phase.
