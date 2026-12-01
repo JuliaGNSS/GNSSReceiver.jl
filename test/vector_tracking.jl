@@ -178,7 +178,6 @@ end
             (randn(rng, ComplexF64, num_samples, 1) .* 10,),
             ((signal,),),
             sampling_freq;
-            acq_pfa = 1e-12,
             acquisition_interval = 1000u"s",
         )
     end
@@ -287,7 +286,7 @@ end
         peak_to_noise_ratio = 1000.0,
         doppler_bins = (-5000.0:1000.0:5000.0)u"Hz",
     )
-    @test GNSSReceiver.is_detected(acq; pfa = 1e-4)
+    @test GNSSReceiver.is_detected(acq; pfa = GNSSReceiver.ACQUISITION_PFA)
 
     vector_state = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -297,7 +296,6 @@ end
     )
     _, vector_sat_states, acquired = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        1e-4,
         nothing,
         vector_state.track_state,
         receiver_sat_states,
@@ -319,7 +317,6 @@ end
     )
     _, scalar_sat_states, _ = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        1e-4,
         nothing,
         scalar_state.track_state,
         receiver_sat_states,

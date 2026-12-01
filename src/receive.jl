@@ -537,10 +537,6 @@ function receive(
         end
     end
 
-    # CFAR false-alarm probability for acquisition detection — fixed internally,
-    # not a receiver-level tuning knob.
-    acq_pfa = DEFAULT_ACQ_PFA
-
     # Per-band acquisition plans and buffer sizes (each band is validated as
     # single-band by `plan_band_acquisition`).
     setups =
@@ -624,7 +620,6 @@ function receive(
                     downconvert_and_correlator = resolved_dc,
                     num_ants,
                     acquisition_interval,
-                    acq_pfa,
                     pvt_update_interval,
                     time_in_lock_before_calculating_pvt,
                     enable_ionospheric_correction,
