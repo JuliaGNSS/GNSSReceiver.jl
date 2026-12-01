@@ -88,6 +88,7 @@ using RINEXParser:
     observation_code,
     observation_codes,
     nav_satellite_system,
+    satellite_system,
     gnss_time_system,
     epoch_time
 # The constants `rinex/` works in are unexported where they are defined, so they are bound

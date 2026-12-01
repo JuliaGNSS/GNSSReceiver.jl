@@ -682,12 +682,13 @@ end
         constellation = get_constellation_id(S)
         @test GNSSReceiver.constellation_of(id) === constellation
         @test GNSSReceiver.constellation_name(constellation) == get_constellation_name(S)
-        # Every displayed signal is orderable and labellable, and its constellation has a
-        # RINEX letter, a marker colour and a rank — so no displayed signal can fall
-        # through to a fallback.
+        # Every displayed signal is orderable and labellable with the RINEX letter it is
+        # written with, and its constellation has a marker colour and a rank — so no
+        # displayed signal can fall through to a fallback.
         @test haskey(GNSSReceiver.SIGNAL_ORDER, id)
         @test haskey(GNSSReceiver.BAND_ABBREVIATIONS, id)
-        @test haskey(GNSSReceiver.CONSTELLATION_LETTERS, constellation)
+        @test GNSSReceiver.SATELLITE_SYSTEM_LETTERS[id] ==
+              string(RINEXParser.satellite_system(S))
         @test haskey(GNSSReceiver.CONSTELLATION_COLORS, constellation)
         @test haskey(GNSSReceiver.CONSTELLATION_ORDER, constellation)
     end
