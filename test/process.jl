@@ -304,11 +304,10 @@ end
 
 function ranging_ready_carrier_detector(; max_updates = 10_000)
     detector = fresh_carrier_detector()
-    # TrackingLoops' indicator estimates cos(2φ), so phase lock reads 1, which the loop
-    # judges phase-locked.
+    # The carrier loop reports itself phase-locked on every chunk.
     updates = 0
     while !GNSSReceiver.is_ranging_ready(detector)
-        detector = GNSSReceiver.update(detector, 1.0, true, 4u"ms")
+        detector = GNSSReceiver.update(detector, true, 4u"ms")
         updates += 1
         @assert updates <= max_updates "carrier detector never reported ranging readiness"
     end
@@ -557,11 +556,11 @@ end
 end
 
 @testset "update_all_receiver_sat_states reads TrackingLoops' phase lock" begin
-    # The carrier detector judges the carrier loop's own phase-lock verdict and keeps the
-    # indicator it rests on rather than recomputing one from the prompts, so after every
-    # chunk both have to be exactly the tracked satellite's. Noise only, which leaves the
-    # satellite in lock through the code detector's warm-up and dwell; 40 chunks of 4 ms run
-    # past the indicator's 100 ms time constant, before which it is `NaN` on both sides.
+    # The carrier detector judges the carrier loop's own phase-lock verdict rather than
+    # recomputing one from the prompts, so after every chunk it has to be exactly the
+    # previous detector advanced by the tracked satellite's `phase_locked`. Noise only,
+    # which leaves the satellite in lock through the code detector's warm-up and dwell; 40
+    # chunks of 4 ms run past the indicator's 100 ms time constant.
     signal = GPSL1CA()
     key = get_signal_id(signal)
     bk = get_band_id(GNSSReceiver.signal_band(signal))
@@ -578,6 +577,7 @@ end
             Tracking.BandMeasurement(measurement, sampling_freq, 0.0u"Hz"),
         ))
         track_state = track!(band_measurements, track_state)
+        previous_detector = carrier_detector_of(receiver_sat_states)
         receiver_sat_states = GNSSReceiver.update_all_receiver_sat_states(
             receiver_sat_states,
             track_state,
@@ -587,16 +587,12 @@ end
         @test GNSSReceiver.is_in_lock(receiver_sat_states[key][5])
         doppler_estimator_state =
             get_doppler_estimator_state(get_sat_state(track_state, key, 5))
-        @test isequal(
-            GNSSReceiver.phase_lock_indicator(carrier_detector_of(receiver_sat_states)),
-            TrackingLoops.phase_lock_indicator(doppler_estimator_state),
+        @test carrier_detector_of(receiver_sat_states) == GNSSReceiver.update(
+            previous_detector,
+            TrackingLoops.phase_locked(doppler_estimator_state),
+            num_samples / sampling_freq,
         )
-        @test carrier_detector_of(receiver_sat_states).phase_locked ==
-              TrackingLoops.phase_locked(doppler_estimator_state)
     end
-    @test isfinite(
-        GNSSReceiver.phase_lock_indicator(carrier_detector_of(receiver_sat_states)),
-    )
 end
 
 @testset "tracked_sat_from_acq builds a matching tracked-sat slot ($i antennas)" for i in [1, 4]
