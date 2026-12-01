@@ -638,7 +638,7 @@ function update_states_from_acquisition_results(
                 data,
                 res.prn,
             ) : GNSSDecoderState(data, res.prn)
-        ReceiverSatState(res, decoder, code_lock_threshold)
+        ReceiverSatState(signal, res.prn, decoder, code_lock_threshold)
     end
 
     # Hand each detection over to tracking. The satellite starts from a copy of its
