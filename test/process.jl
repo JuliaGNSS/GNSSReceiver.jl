@@ -1,5 +1,5 @@
 @testset "process with number of antennas $i" for i in [1, 4]
-    measurement = randn(ComplexF64, 20000, i)
+    measurement = randn(Random.Xoshiro(1), ComplexF64, 20000, i)
     signal = GPSL1CA()
     signals = (signal,)
     key = get_signal_id(signal)
@@ -15,7 +15,7 @@
 
     acq_plans = (; key => plan_acquire(signal, float(sampling_freq), collect(1:32)))
 
-    # A tiny false-alarm probability so pure noise never acquires.
+    # Pure noise: no satellite clears acquisition's CFAR test.
     next_receiver_state = GNSSReceiver.process(
         receiver_state,
         acq_plans,
@@ -24,7 +24,6 @@
         sampling_freq,
         (0.0u"Hz",);
         num_ants = NumAnts(i),
-        acq_pfa = 1e-12,
     )
 
     @test length(get_tracked_sats(next_receiver_state.track_state)) == 0
@@ -65,7 +64,6 @@
         sampling_freq,
         (0.0u"Hz",);
         num_ants = NumAnts(i),
-        acq_pfa = 1e-12,
     )
 
     @test length(get_tracked_sats(next_receiver_state.track_state)) == 1
@@ -106,7 +104,7 @@ end
     signals = (signal,)
     key = get_signal_id(signal)
     sampling_freq = 5e6Hz
-    measurement = randn(ComplexF64, 20000, 1)
+    measurement = randn(Random.Xoshiro(1), ComplexF64, 20000, 1)
     base = GNSSReceiver.ReceiverState(
         ComplexF64,
         signal;
@@ -134,8 +132,7 @@ end
         (measurement,),
         (signals,),
         sampling_freq,
-        (0.0u"Hz",);
-        acq_pfa = 1e-12,
+        (0.0u"Hz",),
     )
     @test closed.last_time_pvt_ran == 4.9u"s"
 
@@ -147,8 +144,7 @@ end
         (measurement,),
         (signals,),
         sampling_freq,
-        (0.0u"Hz",);
-        acq_pfa = 1e-12,
+        (0.0u"Hz",),
     )
     @test opened.last_time_pvt_ran == 5.0u"s"
 end
@@ -602,7 +598,6 @@ end
     )
     track_state, _, acquired = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        1e-4,
         nothing,
         base.track_state,
         base.receiver_sat_states[key],
@@ -633,10 +628,9 @@ end
     next_receiver_state = GNSSReceiver.process(
         receiver_state,
         acq_plans,
-        (randn(ComplexF64, 20000, 1),),
+        (randn(Random.Xoshiro(1), ComplexF64, 20000, 1),),
         ((signal,),),
-        sampling_freq;
-        acq_pfa = 1e-12,
+        sampling_freq,
     )
     @test next_receiver_state.code_lock_cn0_threshold == 25.0u"dBHz"
 
@@ -653,7 +647,6 @@ end
     )
     _, receiver_sat_states, _ = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        1e-4,
         next_receiver_state.code_lock_cn0_threshold,
         next_receiver_state.track_state,
         next_receiver_state.receiver_sat_states[key],
@@ -677,7 +670,6 @@ end
     # reacquisition integration test, which feeds it real acquisition results.)
     ts, rss, acquired = GNSSReceiver.update_states_from_acquisition_results(
         Acquisition.AcquisitionResults[],
-        1e-4,
         nothing,
         empty_track_state,
         empty_receiver_sat_states,
@@ -718,7 +710,6 @@ end
         acq_plan,
         acquisition_buffer,
         0.0u"Hz",
-        1e-4,
         nothing,
         20000,
         true,

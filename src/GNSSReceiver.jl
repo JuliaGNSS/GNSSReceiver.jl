@@ -283,11 +283,11 @@ end
 
 get_default_code_lock_cn0_threshold(::AbstractGNSSSignal) = 30.0dBHz
 
-# CFAR false-alarm probability for acquisition detection — the sole acquisition
-# detector (no CN0 floor). Matches the last released `acquisition_false_alarm_probability`
-# default. Kept as a const because it is shared between `process`'s keyword default and
-# the internal value `receive` sets before calling `process`.
-const DEFAULT_ACQ_PFA = 1e-4
+# CFAR false-alarm probability of acquisition detection, the sole acquisition detector (no
+# C/N₀ floor). Fixed rather than a keyword: a false detection costs little, as the code
+# lock detector drops it within its dwell, and the receiver sets acquisition's sensitivity
+# through the coherent integration length instead.
+const ACQUISITION_PFA = 1e-4
 
 struct ReceiverSatState{DS<:GNSSDecoderState}
     prn::Int

@@ -15,7 +15,6 @@ function acquire_band(
     interm_freq,
     runtime,
     acquisition_interval,
-    acq_pfa,
     code_lock_cn0_threshold,
     subsample_interpolation,
 )
@@ -57,7 +56,6 @@ function acquire_band(
         (
             acquisition_buffer,
             interm_freq,
-            acq_pfa,
             code_lock_cn0_threshold,
             num_samples,
             run_periodic_acquisition,
@@ -152,7 +150,6 @@ function acquire_if_due(
     acq_plans,
     runtime;
     acquisition_interval,
-    acq_pfa,
     code_lock_cn0_threshold,
     subsample_interpolation,
 )
@@ -176,7 +173,6 @@ function acquire_if_due(
             (
                 runtime,
                 acquisition_interval,
-                acq_pfa,
                 code_lock_cn0_threshold,
                 subsample_interpolation,
             ),
@@ -223,7 +219,6 @@ function process(
     downconvert_and_correlator = CPUDownconvertAndCorrelator(; threaded = true),
     num_ants::NumAnts{N} = NumAnts(1),
     acquisition_interval = 10s,
-    acq_pfa = DEFAULT_ACQ_PFA,
     pvt_update_interval = 100ms,
     time_in_lock_before_calculating_pvt = 2s,
     subsample_interpolation = true,
@@ -256,7 +251,6 @@ function process(
             acq_plans,
             runtime;
             acquisition_interval,
-            acq_pfa,
             code_lock_cn0_threshold = receiver_state.code_lock_cn0_threshold,
             subsample_interpolation,
         )
@@ -611,7 +605,6 @@ reacquired_decoder(::AbstractTrackingLoop, decoder, data, prn) =
 # path uses it to distinguish a real re-lock from a detection that was rejected.
 function update_states_from_acquisition_results(
     acquisition_results,
-    acq_pfa,
     code_lock_cn0_threshold,
     track_state,
     receiver_sat_states,
@@ -628,7 +621,8 @@ function update_states_from_acquisition_results(
 
     # CFAR alone decides detection: a result is accepted when its peak-to-noise ratio
     # clears the CFAR threshold for the configured false-alarm probability.
-    acq_res_valids = filter(res -> is_detected(res; pfa = acq_pfa), acquisition_results)
+    acq_res_valids =
+        filter(res -> is_detected(res; pfa = ACQUISITION_PFA), acquisition_results)
     acquired_prns = map(res -> res.prn, acq_res_valids)
     isempty(acq_res_valids) && return track_state, receiver_sat_states, acquired_prns
 
@@ -712,7 +706,6 @@ function acquire_satellites(
     acq_plan,
     acquisition_buffer,
     interm_freq,
-    acq_pfa,
     code_lock_cn0_threshold,
     num_samples,
     run_periodic_acquisition,
@@ -725,7 +718,6 @@ function acquire_satellites(
         acq_plan,
         acquisition_buffer,
         interm_freq,
-        acq_pfa,
         code_lock_cn0_threshold,
         num_samples,
         subsample_interpolation,
@@ -755,7 +747,6 @@ function acquire_satellites(
                 acquisition_buffer,
                 missing_satellites,
                 interm_freq,
-                acq_pfa,
                 code_lock_cn0_threshold,
                 num_samples,
                 subsample_interpolation,
@@ -845,7 +836,6 @@ function acquire_with_plan(
     acquisition_buffer,
     prns,
     interm_freq,
-    acq_pfa,
     code_lock_cn0_threshold,
     num_samples,
     subsample_interpolation,
@@ -862,7 +852,6 @@ function acquire_with_plan(
 
     update_states_from_acquisition_results(
         corrected_acq_res,
-        acq_pfa,
         code_lock_cn0_threshold,
         track_state,
         receiver_sat_states,
@@ -934,7 +923,6 @@ function try_to_reacquire_lost_satellites(
     acq_plan,
     acquisition_buffer,
     interm_freq,
-    acq_pfa,
     code_lock_cn0_threshold,
     num_samples,
     subsample_interpolation,
@@ -957,7 +945,6 @@ function try_to_reacquire_lost_satellites(
         acquisition_buffer,
         prns,
         interm_freq,
-        acq_pfa,
         code_lock_cn0_threshold,
         num_samples,
         subsample_interpolation,
