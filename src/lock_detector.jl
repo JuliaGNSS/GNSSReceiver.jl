@@ -682,70 +682,36 @@ set_out_of_lock(lock_detector::AbstractLockDetector) =
 """
     CarrierLockDetector <: AbstractLockDetector
 
-Declares carrier lock when the satellite's carrier loop reports itself phase-locked
+Declares carrier lock while the satellite's carrier loop reports itself phase-locked
 (`TrackingLoops.phase_locked`), read off its Doppler-estimator state once per processing
-chunk. A scalar loop is phase-locked while the phase-lock indicator its carrier-loop staging
-keeps (`TrackingLoops.phase_lock_indicator`) reads at least 0.5:
+chunk. For a scalar loop that is the phase-lock indicator of its carrier-loop staging
+(`TrackingLoops.phase_lock_indicator`, an estimate of `cos 2φ` normalised by a noise-free
+estimate of the signal power) clearing 0.5, about 30° RMS phase error; in the vector loop it
+is the residual PLL's lock. TrackingLoops' `phase_locked` documents both. The receiver
+recomputes nothing from the prompts, so its carrier lock and the loop's own staging answer
+the same question.
 
-```
-PLI = ⟨I² − Q²⟩ / A²,    A² = √(2·M₂² − M₄),    Mₖ = ⟨|P|ᵏ⟩
-```
+Its [`LockDwell`](@ref) clears outright on any favourable chunk (`resets_on_lock`), so
+declaring loss needs a *consecutive* run of failures. The default
+`out_of_lock_code_periods` of 4000 is 4 s on GPS L1 C/A, close to Ward's
+`L0 = 240 × 20 ms = 4.8 s`. Because `pull_in_out_of_lock_time` is floored at that, both
+stages are equal and the carrier detector is deliberately unstaged: its dwell already asks
+for a consecutive run of failures far longer than any handover transient.
 
-averaged exponentially over every prompt the loop produced, with a time constant of 0.1 s
-and at least 25 records. `⟨I² − Q²⟩` is Van Dierendonck's narrowband difference, and for a
-prompt of amplitude `A` at carrier phase error `φ` its expectation is `A²·cos(2φ)`. The signal
-power it is normalised with comes from the prompt's second and fourth moments, from which the
-noise cancels, so `E[PLI] ≈ cos(2φ)` whatever the C/N0: 1 in phase lock, 0 for a spinning
-phase. Lock is declared while the loop is phase-locked; its [`LockDwell`](@ref) clears
-outright on any favourable chunk (`resets_on_lock`), so declaring loss needs a *consecutive*
-run of failures. Its default `out_of_lock_code_periods` of 4000 is 4 s on GPS L1 C/A,
-matching both this receiver's historical value and Ward's `L0 = 240 × 20 ms = 4.8 s`. Because
-`pull_in_out_of_lock_time` is floored at that, both stages are equal and the carrier detector
-is deliberately unstaged — its dwell already asks for a consecutive run of failures far longer
-than any handover transient.
+The indicator is *not* a noise detector: on noise alone its signal-power estimate is near
+zero, the ratio is heavy-tailed, and a noise-only channel reads phase-locked on a few
+percent of chunks, enough that under `resets_on_lock` this detector alone would never
+declare it lost. It does not have to: the [`CodeLockDetector`](@ref)'s C/N₀ test drops a
+noise-only channel, or one whose carrier loop ran away, within its 200-code-period dwell,
+and this detector is left to judge the phase of a satellite whose power is there.
 
-This replaces the receiver's own `Σ(I² − Q²) / Σ(I² + Q²)` over a 200-record moving average of
-Tracking's filtered prompts. The tracking loops already compute the indicator for their
-staging, so reading theirs saves recomputing it from every prompt, and it is the better
-statistic: normalised with the total power `A² + σ²`, the old one saturated at
-`ρ/(ρ+1)` (`ρ = CN0·T`), 0.5 at 30 dBHz over a 1 ms record. Its threshold therefore had to sit
-at 0.25 and mixed an SNR test into the phase test. Reading the loops' own indicator also means
-the receiver's carrier lock and the staging's — which drops the FLL and narrows the loop on
-the same indicator crossing the same 0.5 — answer the same question. A satellite in the
-vector loop is phase-locked by the residual PLL's own decision instead, which also asks that
-the C/N0 its rotated prompts read be no more than 6 dB below the vector loop's lock
-threshold, since the indicator alone reads lock on bare noise now and then.
-
-The threshold of 0.5 is an RMS phase error of about 30°. Measured on synthetic prompts at
-one reading per 4 ms chunk, a phase-locked GPS L1 C/A signal reads below it 1% of the time
-at 30 dBHz, 0.03% at 32 dBHz and never from 35 dBHz up; Galileo E1B and GPS L1C-D, averaging
-over longer records, do better still. A phase spinning at 2 Hz reads above it 0.1% of the
-time, and from 10 Hz up never.
-
-The indicator is *not* a noise detector. On noise alone `A²` estimates zero, so the ratio is
-heavy-tailed, and a noise-only channel reads above 0.5 on 3% of GPS L1 C/A chunks and 6% of
-Galileo E1B records — enough that, under `resets_on_lock`, the carrier detector alone would
-never declare it lost. It does not have to: the [`CodeLockDetector`](@ref)'s C/N0 test drops a
-noise-only channel within its 200-code-period dwell, and this detector is left to judge phase
-on a satellite whose power is there. The same holds for a carrier loop that has run away: on
-synthetic GPS L1 C/A handovers at 30 and 32 dBHz whose Doppler ran off by kHz, this indicator
-passed on 1 to 9% of chunks and so never completed the 4 s run, where the old one did from
-4.1 s — but the code detector had dropped every one of them first, from 0.7 s.
-
-The indicator is `NaN` until its averages span one time constant — 100 ms on GPS L1 C/A and
-Galileo E1B, 250 ms on GPS L1C-D — and again for as long after a release from the vector
-loop, which restarts the staging. TrackingLoops reports a `NaN` reading as not phase-locked,
-as a non-finite indicator always must count (a dead correlator poisons the averages
-permanently): GPS L1 C/A's 80 ms warm-up ends 20 ms before the first reading, which those 20
-ms of the 4 s dwell absorb, and the longer codes' warm-ups outlast it. A chunk too short to
-complete a record leaves the reading where it was, so the dwell repeats the previous verdict
-rather than inventing one.
+TrackingLoops reports a satellite as not phase-locked until its indicator's averages span
+their time constant (100 ms on GPS L1 C/A and Galileo E1B, 250 ms on GPS L1C-D), again for
+as long after a release from the vector loop, and for good once a dead correlator has made
+the indicator non-finite. The warm-up and the 4 s dwell absorb the first; the dwell drops
+the last.
 """
 struct CarrierLockDetector <: AbstractLockDetector
-    # TrackingLoops' phase-lock indicator as of the latest chunk, `NaN` before the first.
-    phase_lock_indicator::Float64
-    # Whether the carrier loop reported itself phase-locked as of the latest chunk.
-    phase_locked::Bool
     dwell::LockDwell
 end
 
@@ -755,8 +721,6 @@ function CarrierLockDetector(;
     dwell_kwargs...,
 )
     CarrierLockDetector(
-        NaN,
-        false,
         LockDwell(;
             reference_integration_time,
             out_of_lock_code_periods,
@@ -767,36 +731,10 @@ function CarrierLockDetector(;
 end
 
 """
-    phase_lock_indicator(lock_detector::CarrierLockDetector)
-
-TrackingLoops' phase-lock indicator as of the latest chunk, or `NaN` before the first reading
-(and while TrackingLoops' own averages are still filling).
-"""
-phase_lock_indicator(lock_detector::CarrierLockDetector) = lock_detector.phase_lock_indicator
-
-is_out_of_phase_lock(lock_detector::CarrierLockDetector) = !lock_detector.phase_locked
-
-"""
-    update(
-        lock_detector::CarrierLockDetector,
-        phase_lock_indicator,
-        phase_locked,
-        signal_duration,
-    )
+    update(lock_detector::CarrierLockDetector, phase_locked, signal_duration)
 
 Judge one processing chunk on TrackingLoops' `phase_locked` of the satellite's
-Doppler-estimator state after it, keep its `phase_lock_indicator` for inspection, and
-advance the dwell by `signal_duration`.
+Doppler-estimator state after it, and advance the dwell by `signal_duration`.
 """
-function update(
-    lock_detector::CarrierLockDetector,
-    phase_lock_indicator::Real,
-    phase_locked::Bool,
-    signal_duration,
-)
-    CarrierLockDetector(
-        Float64(phase_lock_indicator),
-        phase_locked,
-        update(lock_detector.dwell, !phase_locked, signal_duration),
-    )
-end
+update(lock_detector::CarrierLockDetector, phase_locked::Bool, signal_duration) =
+    CarrierLockDetector(update(lock_detector.dwell, !phase_locked, signal_duration))

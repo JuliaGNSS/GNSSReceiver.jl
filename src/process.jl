@@ -541,10 +541,7 @@ function update_all_receiver_sat_states(
                     ),
                     update(
                         receiver_sat_state.carrier_lock_detector,
-                        # The indicator the carrier loop's staging reads, which the loop
-                        # folds every record of the chunk into, and the loop's own verdict
-                        # on it.
-                        TrackingLoops.phase_lock_indicator(doppler_estimator_state),
+                        # The carrier loop's own verdict, over every record of the chunk.
                         TrackingLoops.phase_locked(doppler_estimator_state),
                         signal_duration,
                     ),

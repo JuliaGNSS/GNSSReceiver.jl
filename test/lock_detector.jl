@@ -280,8 +280,8 @@ end
     @test never_passing.dwell.out_of_lock_time_threshold >
           never_passing.dwell.ranging_pull_in_time_threshold
     for _ = 1:1200                          # 4.8 s: well past both the backstop and the dwell
-        # A phase 90° off, so the indicator reads cos(2φ) = -1 — out of lock on every chunk.
-        never_passing = GNSSReceiver.update(never_passing, -1.0, false, 4u"ms")
+        # The carrier loop never reports phase lock.
+        never_passing = GNSSReceiver.update(never_passing, false, 4u"ms")
         @test !GNSSReceiver.is_ranging_ready(never_passing)
     end
     @test !GNSSReceiver.is_in_lock(never_passing)   # dropped by the dwell, as it should be
@@ -1160,40 +1160,29 @@ end
 end
 
 # ---------------------------------------------------------------------------------------
-# CarrierLockDetector — a dwell over TrackingLoops' phase-lock indicator
+# CarrierLockDetector — a dwell over the carrier loop's phase-lock verdict
 # ---------------------------------------------------------------------------------------
 
 carrier_detector(; kwargs...) =
     GNSSReceiver.CarrierLockDetector(; reference_integration_time = REFERENCE_T, kwargs...)
 
-@testset "CarrierLockDetector judges the carrier loop's own phase-lock verdict" begin
-    # The indicator is stored as given for inspection; the verdict alone is judged, so the
-    # receiver's carrier lock and the loop's answer the same question.
-    for (reading, locked) in ((1.0, true), (0.2, true), (0.9, false), (NaN, false))
-        detector = GNSSReceiver.update(carrier_detector(), reading, locked, 4u"ms")
-        @test isequal(GNSSReceiver.phase_lock_indicator(detector), reading)
-        @test GNSSReceiver.is_out_of_phase_lock(detector) == !locked
-    end
-end
-
 @testset "CarrierLockDetector loses lock on a sustained failure and regains it at once" begin
     detector = carrier_detector()
-    # A phase 90° off: cos(2φ) = −1.
     for _ = 1:200
-        detector = GNSSReceiver.update(detector, -1.0, false, 4u"ms")
+        detector = GNSSReceiver.update(detector, false, 4u"ms")
     end
     @test detector.dwell.out_of_lock_time > 0u"s"
     @test GNSSReceiver.is_in_lock(detector)
     # Sustained, it loses lock once the 4 s dwell is exhausted.
     for _ = 1:1000
-        detector = GNSSReceiver.update(detector, -1.0, false, 4u"ms")
+        detector = GNSSReceiver.update(detector, false, 4u"ms")
     end
     @test !GNSSReceiver.is_in_lock(detector)
 
     # One favourable chunk clears the accumulated time outright — the "optimistic" credit, so
     # a *consecutive* run of failures is needed to declare loss. TrackingLoops' indicator is
     # itself averaged over 0.1 s, so a single reading above threshold is not a single prompt.
-    detector = GNSSReceiver.update(detector, 1.0, true, 4u"ms")
+    detector = GNSSReceiver.update(detector, true, 4u"ms")
     @test detector.dwell.out_of_lock_time == 0u"s"
     @test GNSSReceiver.is_in_lock(detector)
 end
@@ -1204,26 +1193,24 @@ end
     # spurious loss.
     detector = carrier_detector()
     for i = 1:2000
-        detector = GNSSReceiver.update(detector, isodd(i) ? 1.0 : -1.0, isodd(i), 4u"ms")
+        detector = GNSSReceiver.update(detector, isodd(i), 4u"ms")
     end
     @test GNSSReceiver.is_in_lock(detector)
     @test detector.dwell.out_of_lock_time <= 4.001u"ms"
 end
 
-@testset "CarrierLockDetector treats an unmeasured or non-finite indicator safely" begin
-    # Nothing read yet: `NaN`, and the warm-up keeps the channel in lock regardless.
+@testset "CarrierLockDetector drops a loop that never reports phase lock" begin
+    # The warm-up keeps a fresh channel in lock.
     fresh = carrier_detector()
-    @test isnan(GNSSReceiver.phase_lock_indicator(fresh))
     @test GNSSReceiver.is_in_lock(fresh)
 
-    # TrackingLoops reports `NaN`, and not phase-locked, until its averages span 0.1 s, and
-    # a dead correlator poisons them for good. Either counts as out of lock, so a channel
-    # that never produces a reading is dropped by the dwell rather than held in lock
-    # forever.
-    nan_fed = GNSSReceiver.update(fresh, NaN, false, 4u"ms")
-    @test GNSSReceiver.is_out_of_phase_lock(nan_fed)
+    # TrackingLoops reports a loop as not phase-locked until its indicator's averages span
+    # 0.1 s, and for good once a dead correlator has made the indicator non-finite, so a
+    # channel that never produces a reading is dropped by the dwell rather than held in
+    # lock forever.
+    nan_fed = GNSSReceiver.update(fresh, false, 4u"ms")
     for _ = 1:1100                          # 4.4 s: past the warm-up and the 4 s dwell
-        nan_fed = GNSSReceiver.update(nan_fed, NaN, false, 4u"ms")
+        nan_fed = GNSSReceiver.update(nan_fed, false, 4u"ms")
     end
     @test !GNSSReceiver.is_in_lock(nan_fed)
     @test !GNSSReceiver.is_ranging_ready(nan_fed)
@@ -1232,8 +1219,7 @@ end
     # 20 ms between cost the dwell nothing, and lock evidence from then on is credited.
     filling = carrier_detector()
     for k = 1:250                           # 1 s
-        filling =
-            GNSSReceiver.update(filling, k * 4 <= 100 ? NaN : 1.0, k * 4 > 100, 4u"ms")
+        filling = GNSSReceiver.update(filling, k * 4 > 100, 4u"ms")
     end
     @test GNSSReceiver.is_in_lock(filling)
     @test GNSSReceiver.has_pulled_in(filling)
