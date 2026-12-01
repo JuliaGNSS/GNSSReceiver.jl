@@ -304,48 +304,25 @@ struct ReceiverSatState{DS<:GNSSDecoderState}
     vector_controlled::Bool
 end
 
-function ReceiverSatState(
-    acq::Acquisition.AcquisitionResults,
-    decoder::GNSSDecoderState,
-    code_lock_cn0_threshold::typeof(1.0dBHz) =
-        get_default_code_lock_cn0_threshold(acq.signal),
-)
-    ReceiverSatState(
-        acq.prn,
-        decoder,
-        CodeLockDetector(;
-            cn0_threshold = code_lock_cn0_threshold,
-            reference_integration_time = get_code_period(acq.signal),
-        ),
-        CarrierLockDetector(;
-            reference_integration_time = get_code_period(acq.signal),
-        ),
-        0.0s,
-        0.0s,
-        0,
-        false,
-    )
-end
-
 # A fresh satellite of `signal`, a plain signal or a `CombinedSignal`: the decoder runs on
-# the data component, the lock detectors on the ranging signal.
+# the data component, the lock detectors on the ranging signal, one primary code period of
+# which is their reference integration time.
 function ReceiverSatState(
     signal,
     prn::Int,
+    decoder::GNSSDecoderState = GNSSDecoderState(data_signal(signal), prn),
     code_lock_cn0_threshold::typeof(1.0dBHz) =
         get_default_code_lock_cn0_threshold(ranging_signal(signal)),
 )
+    reference_integration_time = get_code_period(ranging_signal(signal))
     ReceiverSatState(
         prn,
-        GNSSDecoderState(data_signal(signal), prn),
+        decoder,
         CodeLockDetector(;
             cn0_threshold = code_lock_cn0_threshold,
-            # The detector runs on the ranging signal, so its code period is the reference.
-            reference_integration_time = get_code_period(ranging_signal(signal)),
+            reference_integration_time,
         ),
-        CarrierLockDetector(;
-            reference_integration_time = get_code_period(ranging_signal(signal)),
-        ),
+        CarrierLockDetector(; reference_integration_time),
         0.0s,
         0.0s,
         0,
