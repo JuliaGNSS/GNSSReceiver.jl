@@ -994,42 +994,6 @@ function gnss_write_to_file(;
     end
 end
 
-function receive_and_gui(
-    files;
-    clock_drift = 0.0,
-    system = GPSL1CA(),
-    sampling_freq = 5e6Hz,
-    type = Complex{Int16},
-    num_ants = NumAnts(4),
-    # Required for the default `Complex{Int16}` file type (integer backend); leave
-    # `nothing` for float file types (see `receive`).
-    max_meas = nothing,
-)
-    #    files = map(i -> "/mnt/data_disk/measurementComplex{Int16}$i.dat", 1:2)
-    systems = as_systems(system)
-    close_stream_event = Base.Event()
-    adjusted_sample_freq = sampling_freq * (1 - clock_drift)
-
-    num_samples_to_receive = Int(upreferred(sampling_freq * 4ms))
-    measurement_channel =
-        read_files(files, num_samples_to_receive, close_stream_event; type)
-
-    # Let's receive GPS L1 signals
-    data_channel = receive(
-        measurement_channel,
-        systems,
-        adjusted_sample_freq;
-        num_ants,
-        interm_freq = clock_drift * get_center_frequency(first(systems)),
-        max_meas,
-    )
-    # Get gui channel from data channel and display the dashboard. `gui` owns the terminal
-    # and blocks until the stream ends or the user quits (`q`); then stop the file reader.
-    gui_channel = get_gui_data_channel(data_channel)
-    GNSSReceiver.gui(gui_channel)
-    notify(close_stream_event)
-end
-
 include("precompile.jl")
 
 end
