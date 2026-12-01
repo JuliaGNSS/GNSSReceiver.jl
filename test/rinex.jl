@@ -497,7 +497,7 @@ function _rinex_receiver_state(;
         0,
         1.0u"s",
         1.0u"s",
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
     )
 end
 

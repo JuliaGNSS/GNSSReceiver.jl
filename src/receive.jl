@@ -451,9 +451,8 @@ and `prns` restricts the search (`nothing` ⇒ each constellation's default rang
 per-GNSS `NamedTuple`/`Dict` keyed by `get_constellation_id`, or a plain collection applied
 to every signal). A satellite is declared locked from its CN0 — referred to a
 one-code-period record, so an `N`-period record locks at `10·log10(N)` dB less — against
-`code_lock_cn0_threshold` (`nothing` ⇒ each signal's
-`GNSSReceiver.get_default_code_lock_cn0_threshold`, 30 dB-Hz), and contributes to the PVT
-solution — recomputed every `pvt_update_interval` — after
+`code_lock_cn0_threshold` (30 dB-Hz by default), and contributes to the PVT solution —
+recomputed every `pvt_update_interval` — after
 `time_in_lock_before_calculating_pvt`. `enable_ionospheric_correction` and
 `enable_tropospheric_correction` are passed through to `calc_pvt`. `approximate_year`, the
 year the signals were received, resolves the GPS L1 C/A week-number rollover wherever a
@@ -542,9 +541,8 @@ function receive(
     # A `NavFilterConfig` enables it and configures the filter (platform dynamics,
     # oscillator stability, when to give up).
     vector_tracking::Union{Bool,NavFilterConfig} = false,
-    # The C/N₀ a satellite must hold to be in lock; `nothing` ⇒ each signal's
-    # `get_default_code_lock_cn0_threshold`.
-    code_lock_cn0_threshold = nothing,
+    # The C/N₀ a satellite must hold for its code lock detector to keep it in lock.
+    code_lock_cn0_threshold = DEFAULT_CODE_LOCK_CN0_THRESHOLD,
     enable_ionospheric_correction = true,
     enable_tropospheric_correction = true,
     approximate_year::Integer = year(now(UTC)),

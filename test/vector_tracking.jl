@@ -86,10 +86,11 @@ end
     @test configured_loop isa VectorTrackingLoop
     @test TrackingLoops.get_nav_filter_config(configured_loop) === config
     @test TrackingLoops.get_navigation_update_interval(configured_loop) == 0.2u"s"
-    # The vector loop's lock threshold is the receiver's code-lock threshold: the per-signal
-    # default unless the state is given one.
-    @test TrackingLoops.get_min_tracking_cn0(configured_loop) ==
-          GNSSReceiver.get_default_code_lock_cn0_threshold(GPSL1CA())
+    # The vector loop keeps TrackingLoops' own C/N₀ mask; the code-lock threshold is the
+    # receiver's, for the code lock detectors `process` builds, and does not reach it.
+    default_mask = TrackingLoops.get_min_tracking_cn0(configured_loop)
+    @test default_mask ==
+          TrackingLoops.get_min_tracking_cn0(VectorTrackingLoop(GPSL1CA()))
     lowered_state = GNSSReceiver.ReceiverState(
         ComplexF64,
         GPSL1CA();
@@ -99,8 +100,7 @@ end
     )
     @test TrackingLoops.get_min_tracking_cn0(
         get_tracking_loop(lowered_state.track_state),
-    ) == 25.0u"dBHz"
-    # The state keeps the same threshold for the code lock detectors `process` builds.
+    ) == default_mask
     @test lowered_state.code_lock_cn0_threshold == 25.0u"dBHz"
     # The scalar loop each satellite runs until the filter takes it over is the receiver's
     # scalar loop.
@@ -296,7 +296,7 @@ end
     )
     _, vector_sat_states, acquired = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
         vector_state.track_state,
         receiver_sat_states,
         signal,
@@ -317,7 +317,7 @@ end
     )
     _, scalar_sat_states, _ = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
         scalar_state.track_state,
         receiver_sat_states,
         signal,
