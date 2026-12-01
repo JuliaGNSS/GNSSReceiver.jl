@@ -612,13 +612,6 @@ function update_states_from_acquisition_results(
 )
     group_key = signal_group_key(signal)
 
-    # Fall back to the per-signal default code-lock threshold when the caller left
-    # it unset; it comes from the ranging signal (the one the detector runs on).
-    code_lock_threshold = something(
-        code_lock_cn0_threshold,
-        get_default_code_lock_cn0_threshold(ranging_signal(signal)),
-    )
-
     # CFAR alone decides detection: a result is accepted when its peak-to-noise ratio
     # clears the CFAR threshold for the configured false-alarm probability.
     acq_res_valids =
@@ -638,7 +631,7 @@ function update_states_from_acquisition_results(
                 data,
                 res.prn,
             ) : GNSSDecoderState(data, res.prn)
-        ReceiverSatState(signal, res.prn, decoder, code_lock_threshold)
+        ReceiverSatState(signal, res.prn, decoder, code_lock_cn0_threshold)
     end
 
     # Hand each detection over to tracking. The satellite starts from a copy of its

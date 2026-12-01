@@ -201,7 +201,9 @@ function search_prns(prns, signal)
     isnothing(capable) ? collect(requested) : intersect(requested, capable)
 end
 
-get_default_code_lock_cn0_threshold(::AbstractGNSSSignal) = 30.0dBHz
+# The C/N₀ a satellite must hold for its code lock detector to keep it in lock, referred to
+# a one-code-period record (see `CodeLockDetector`).
+const DEFAULT_CODE_LOCK_CN0_THRESHOLD = 30.0dBHz
 
 # CFAR false-alarm probability of acquisition detection, the sole acquisition detector (no
 # C/N₀ floor). Fixed rather than a keyword: a false detection costs little, as the code
@@ -231,8 +233,7 @@ function ReceiverSatState(
     signal,
     prn::Int,
     decoder::GNSSDecoderState = GNSSDecoderState(data_signal(signal), prn),
-    code_lock_cn0_threshold::typeof(1.0dBHz) =
-        get_default_code_lock_cn0_threshold(ranging_signal(signal)),
+    code_lock_cn0_threshold::typeof(1.0dBHz) = DEFAULT_CODE_LOCK_CN0_THRESHOLD,
 )
     reference_integration_time = get_code_period(ranging_signal(signal))
     ReceiverSatState(
@@ -314,16 +315,13 @@ end
 # and the satellite releases it has acted on. A scalar receiver leaves it at `0`.
 #
 # `code_lock_cn0_threshold` is the C/N₀ a satellite must hold to be in lock, fixed at
-# construction: `process` builds every satellite's code lock detector with it and the
-# vector loop was built with it, so the two judge lock by the same number. `nothing`
-# takes each signal's `get_default_code_lock_cn0_threshold`.
+# construction: `process` builds every satellite's code lock detector with it.
 struct ReceiverState{
     TS<:TrackState,
     RS<:NamedTuple,
     AB<:NamedTuple,
     LT<:NamedTuple,
     P<:PVTSolution,
-    C<:Union{Nothing,typeof(1.0dBHz)},
 }
     track_state::TS
     receiver_sat_states::RS
@@ -333,7 +331,7 @@ struct ReceiverState{
     navigation_update_index::Int
     runtime::typeof(1.0s)
     last_time_pvt_ran::typeof(1.0s)
-    code_lock_cn0_threshold::C
+    code_lock_cn0_threshold::typeof(1.0dBHz)
 end
 
 # Flatten a tuple of per-band signal tuples into one flat tuple of signals.
@@ -539,12 +537,10 @@ tracking_loop_for(vector_tracking::Bool, signals; kwargs...) =
     vector_tracking ? tracking_loop_for(NavFilterConfig(), signals; kwargs...) :
     SCALAR_TRACKING_LOOP
 
-# The vector loop's lock threshold — the C/N₀ a satellite must hold to count as in lock to
-# the navigation filter, and its residual PLL's reference — is the receiver's code-lock
-# threshold, so the vector loop and the code lock detectors judge the same C/N₀ against the
-# same number. `nothing` takes the per-signal default; the vector loop has one threshold
-# for every signal, so the lowest of them, which never asks more of a satellite than its
-# own code lock detector does.
+# The vector loop keeps its own C/N₀ mask (TrackingLoops' `min_tracking_cn0`), below which a
+# member's measurements stay out of the navigation update and it coasts on the filter's
+# prediction. It is not the receiver's code-lock threshold: that one decides whether to keep
+# tracking a satellite at all, and tests the post-integration SNR rather than the C/N₀.
 function tracking_loop_for(
     nav_filter_config::NavFilterConfig,
     signals;
@@ -552,21 +548,12 @@ function tracking_loop_for(
     enable_ionospheric_correction = true,
     enable_tropospheric_correction = true,
     approximate_year::Integer = year(now(UTC)),
-    code_lock_cn0_threshold = nothing,
 )
-    min_tracking_cn0 = something(
-        code_lock_cn0_threshold,
-        minimum(
-            signal -> get_default_code_lock_cn0_threshold(ranging_signal(signal)),
-            signals,
-        ),
-    )
     VectorTrackingLoop(
         map(vector_tracking_signal, signals)...;
         scalar_loop = SCALAR_TRACKING_LOOP,
         nav_filter_config,
         navigation_update_interval = pvt_update_interval,
-        min_tracking_cn0,
         approximate_year,
         enable_ionospheric_correction,
         enable_tropospheric_correction,
@@ -588,7 +575,7 @@ function ReceiverState(
     enable_ionospheric_correction = true,
     enable_tropospheric_correction = true,
     approximate_year::Integer = year(now(UTC)),
-    code_lock_cn0_threshold::Union{Nothing,typeof(1.0dBHz)} = nothing,
+    code_lock_cn0_threshold::typeof(1.0dBHz) = DEFAULT_CODE_LOCK_CN0_THRESHOLD,
 )
     signals = _flatten_signals(band_signals)
     assert_decodable(signals)
@@ -599,7 +586,6 @@ function ReceiverState(
         enable_ionospheric_correction,
         enable_tropospheric_correction,
         approximate_year,
-        code_lock_cn0_threshold,
     )
     group_keys = map(signal_group_key, signals)
     # One tracking group per signal: a plain signal alone, a `CombinedSignal` as its
@@ -653,14 +639,12 @@ instead of `true` to describe the platform's dynamics and the receiver's oscilla
 filter. The vector loop decodes the satellites and solves the PVT itself, so it takes the
 remaining keywords — `pvt_update_interval` (its navigation update interval),
 `enable_ionospheric_correction`, `enable_tropospheric_correction` and `approximate_year` —
-here, at construction, and `code_lock_cn0_threshold` sets the C/N₀ a satellite must hold to
-be in lock, both to its code lock detector and to the navigation filter (`nothing`, the
-default, takes `GNSSReceiver.get_default_code_lock_cn0_threshold`); the state carries it, so
-`process` judges every satellite by the threshold the vector loop does. A
-[`CombinedSignal`](@ref) ranges on its pilot and decodes its data component under vector
-tracking too. One
-`ReceiverState` spans every band; pass the per-band signal tuples and pre-built acquisition
-buffers to the primary constructor for the multi-band case.
+here, at construction. `code_lock_cn0_threshold` (30 dB-Hz by default) sets the C/N₀ a
+satellite must hold for its code lock detector to keep it in lock; the state carries it, so
+`process` judges every satellite by it. A [`CombinedSignal`](@ref) ranges on its pilot and
+decodes its data component under vector tracking too. One `ReceiverState` spans every band;
+pass the per-band signal tuples and pre-built acquisition buffers to the primary
+constructor for the multi-band case.
 """
 function ReceiverState(
     ::Type{T}, # Must be the same type as the incoming signal

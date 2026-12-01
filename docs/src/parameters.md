@@ -139,12 +139,10 @@ drops out of lock promptly rather than clearing a 30 dB-Hz threshold on ~10 % of
 And because the floor is measured rather than inferred, the number is the true CN0: a
 narrowband/wideband ratio, which charges the loop's phase noise to the signal, reads a
 median 1.0 dB lower on the ION reference recording, and up to 2.4 dB lower on the least
-steadily tracked satellite. The threshold defaults per signal
-(`GNSSReceiver.get_default_code_lock_cn0_threshold`, 30 dB-Hz), and each satellite's
+steadily tracked satellite. The threshold is 30 dB-Hz by default, and each satellite's
 `CodeLockDetector` is constructed with it; `receive` and `ReceiverState` take
-`code_lock_cn0_threshold` to trade sensitivity against it. The receiver state holds the one
-value, so under vector tracking the navigation filter's lock test uses the same number. The
-estimate is also what `sat_data[…].cn0` reports and what the GUI plots.
+`code_lock_cn0_threshold` to trade sensitivity against it. The estimate is also what
+`sat_data[…].cn0` reports and what the GUI plots.
 
 ### Two stages: handover, then steady state
 
@@ -303,10 +301,12 @@ per band beyond a reference band. The pseudorange measurements are corrected for
 broadcast ionospheric model and the Saastamoinen tropospheric delay, exactly like
 `calc_pvt` (toggled by the same `enable_ionospheric_correction` /
 `enable_tropospheric_correction` keywords). The vector loop admits a satellite to its solution
-on its own test — bit sync, a C/N₀ above the receiver's code-lock threshold (30 dB-Hz,
-see the lock detectors above; `receive` and `ReceiverState` take `code_lock_cn0_threshold`
-to change it), a decoded and healthy navigation message — so `time_in_lock_before_calculating_pvt`
-applies to scalar tracking only.
+on its own test — bit sync, a C/N₀ above its own mask (TrackingLoops' `min_tracking_cn0`,
+30 dB-Hz), a decoded and healthy navigation message — so
+`time_in_lock_before_calculating_pvt` applies to scalar tracking only. The mask is not the
+receiver's code-lock threshold: below it a member stays in the loop and coasts on the
+filter's prediction, whereas the code lock detector decides whether to keep tracking a
+satellite at all, and tests the post-integration SNR rather than the C/N₀.
 
 A [`CombinedSignal`](@ref GNSSReceiver.CombinedSignal) works under vector tracking as under
 scalar tracking: the satellite ranges on the dataless pilot, whose prompt has no data-bit

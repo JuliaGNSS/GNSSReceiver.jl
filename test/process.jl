@@ -53,7 +53,7 @@
         0,
         0.0u"s",
         -Inf * 1.0u"s",
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
     )
 
     next_receiver_state = GNSSReceiver.process(
@@ -598,7 +598,7 @@ end
     )
     track_state, _, acquired = GNSSReceiver.update_states_from_acquisition_results(
         [acq],
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
         base.track_state,
         base.receiver_sat_states[key],
         signal,
@@ -670,7 +670,7 @@ end
     # reacquisition integration test, which feeds it real acquisition results.)
     ts, rss, acquired = GNSSReceiver.update_states_from_acquisition_results(
         Acquisition.AcquisitionResults[],
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
         empty_track_state,
         empty_receiver_sat_states,
         signal,
@@ -710,7 +710,7 @@ end
         acq_plan,
         acquisition_buffer,
         0.0u"Hz",
-        nothing,
+        GNSSReceiver.DEFAULT_CODE_LOCK_CN0_THRESHOLD,
         20000,
         true,
     )
