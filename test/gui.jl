@@ -65,6 +65,10 @@ end
 # fallback).
 using Tachikoma: Rect, Buffer, Frame, GraphicsRegion, ColorRGBA, buffer_to_text
 
+# TrackingLoops' status of a vector loop that is, or is not yet, closing the loops.
+vector_tracking_status(active) =
+    @set TrackingLoops.VectorTrackingStatus().vector_tracking_active = active
+
 function render_gui_text(model; width = 140, height = 50)
     area = Rect(1, 1, width, height)
     buf = Buffer(area)
@@ -228,14 +232,14 @@ end
     @test !occursin("VT ", header(nothing))
 
     # Armed (enabled but the filter has not taken over yet): "VT armed", no member count.
-    out = header(GNSSReceiver.VTStatus(false))
+    out = header(vector_tracking_status(false))
     @test occursin("VT armed", out)
     @test !occursin("VT running", out)
 
     # Running: "VT running (measured/loop sats)". The measured count comes from
     # `pvt.observations` — empty in this fixture — so the badge must not report the loop
     # size alone, which would claim satellites the solution did not use.
-    out = header(GNSSReceiver.VTStatus(true))
+    out = header(vector_tracking_status(true))
     @test occursin("VT running", out) && occursin("0/6 sats", out)
 end
 
@@ -263,7 +267,7 @@ end
 
     # VT running: a marker per membership, each right after the PRN with no space before it,
     # and the legend rides in the title.
-    out = render_vt(GNSSReceiver.VTStatus(true))
+    out = render_vt(vector_tracking_status(true))
     @test occursin("G03* L1", out)       # loop and fix
     @test occursin("G05∘ L1", out)       # loop only — coasted through this update
     @test occursin("G09· L1", out)       # fix only — not vector-steered

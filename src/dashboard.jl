@@ -209,18 +209,18 @@ function view(m::ReceiverModel, f::Frame)
     # counts) out of the loop's total membership (the `vector_controlled` flags of this same
     # frame), the difference being members coasted through an obscuration. One number for
     # both would hide exactly that.
-    vt = gui_data === nothing ? nothing : gui_data.vt
-    if vt !== nothing
+    status = gui_data === nothing ? nothing : gui_data.vector_tracking_status
+    if status !== nothing
         num_members = count(sat -> sat.vector_controlled, gui_data.sat_data)
         # Non-zero only while the filter is (or has recently been) propagating on its
         # dynamics alone: the starvation watchdog grows this whenever an epoch could not
         # determine the navigation state and pays it back at half rate afterwards, so it is
         # an "unsolvable for about this long" figure rather than a stopwatch — shown only
         # while it is running up, and dropped from the badge as soon as it is back to zero.
-        starved = vt.measurement_deficit_duration
+        starved = status.measurement_deficit_duration
         coasting =
             starved > 0.0s ? ", propagating $(round(ustrip(s, starved); digits = 1)) s" : ""
-        badge, badge_style = vt.vector_tracking_active ?
+        badge, badge_style = status.vector_tracking_active ?
             (
                 "  │  VT running ($(length(gui_data.pvt.observations))/$(num_members) " *
                 "sats$(coasting))",
@@ -313,7 +313,7 @@ function _render_cn0(buf, area::Rect, gui_data, num_dots)
     # sharing `*`. Without VT only the fix membership is left to show. Legends ride in the
     # panel title and appear only once some satellite carries the mark, so a quiet receiver
     # adds no chrome.
-    vt_on = gui_data !== nothing && gui_data.vt !== nothing
+    vt_on = gui_data !== nothing && gui_data.vector_tracking_status !== nothing
     in_fix =
         gui_data === nothing ? Set{Tuple{Symbol,Int}}() :
         Set(keys(gui_data.pvt.observations))

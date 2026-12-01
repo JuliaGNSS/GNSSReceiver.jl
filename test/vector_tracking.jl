@@ -436,7 +436,9 @@ end
         GPSL1CA();
         num_samples_for_acquisition = 20000,
     )
-    @test isnothing(GNSSReceiver.vt_status_of_interest(scalar_state))
+    scalar_payload = GNSSReceiver.default_data_of_interest(scalar_state)
+    @test isnothing(scalar_payload.vector_tracking_status)
+    @test isempty(scalar_payload.vector_tracking_members)
 
     vt_state = GNSSReceiver.ReceiverState(
         ComplexF64,
@@ -444,16 +446,16 @@ end
         num_samples_for_acquisition = 20000,
         vector_tracking = true,
     )
-    status = GNSSReceiver.vt_status_of_interest(vt_state)
-    @test status isa GNSSReceiver.VTStatus
-    @test !status.vector_tracking_active
-    @test isempty(status.vector_tracking_members)
+    payload = GNSSReceiver.default_data_of_interest(vt_state)
+    tracking_loop = get_tracking_loop(vt_state.track_state)
+    # TrackingLoops' own status, carried as the vector loop reports it.
+    @test payload.vector_tracking_status === get_navigation_status(tracking_loop)
+    @test !payload.vector_tracking_status.vector_tracking_active
     # Not running: the filter has no uncertainty to report.
-    @test isnan(status.position_std)
-    @test isnan(status.clock_bias_std)
+    @test isnan(payload.vector_tracking_status.position_std)
+    @test isempty(payload.vector_tracking_members)
     # The per-member report is a copy, not the vector loop's own container.
-    @test status.vector_tracking_members !==
-          get_vector_tracking_members(get_tracking_loop(vt_state.track_state))
+    @test payload.vector_tracking_members !== get_vector_tracking_members(tracking_loop)
 end
 
 @testset "set_out_of_lock lock detectors" begin

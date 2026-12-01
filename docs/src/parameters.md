@@ -333,10 +333,11 @@ data_channel = receive(
 )
 ```
 
-Each emitted payload then reports what the filter is doing through its
-[`VTStatus`](@ref GNSSReceiver.VTStatus): whether it is running, its own position and clock
-uncertainty, every loop member's post-fit residuals (coasted members included) and how long
-it has been coasting on epochs it could not solve.
+Each emitted payload then reports what the filter is doing: its `vector_tracking_status`,
+TrackingLoops' `VectorTrackingStatus` (whether it is running, its own position and clock
+uncertainty and how long it has been coasting on epochs it could not solve), and its
+`vector_tracking_members`, every loop member's post-fit residuals, coasted members
+included (see [`ReceiverDataOfInterest`](@ref GNSSReceiver.ReceiverDataOfInterest)).
 
 ## Custom per-chunk output
 

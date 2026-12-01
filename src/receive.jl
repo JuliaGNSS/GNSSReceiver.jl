@@ -12,7 +12,8 @@ lock detectors currently declare it locked (`is_in_lock`).
 Loop membership is not the same as having determined the solution: a member coasting through
 an obscuration stays `vector_controlled` and keeps being steered by the filter, but
 withholds its discriminators. Which satellites were *measured* is `pvt.observations`, under
-vector and scalar tracking alike — see [`VTStatus`](@ref) for the coasted ones.
+vector and scalar tracking alike — see [`ReceiverDataOfInterest`](@ref)'s
+`vector_tracking_members` for the coasted ones.
 
 `is_healthy` and `is_ranging_ready` are independent, and neither implies the other:
 `is_healthy` is what the *satellite* says about itself in its navigation message, while
@@ -113,68 +114,35 @@ SatelliteDataOfInterest{P}(
     )
 
 """
-    VTStatus
+    ReceiverDataOfInterest
 
-Condensed vector-tracking status carried alongside a receiver snapshot. A `nothing` in
-place of a `VTStatus` means vector tracking is disabled (pure scalar tracking).
+Snapshot of the receiver after a processed chunk: `sat_data` maps each tracked satellite
+to its [`SatelliteDataOfInterest`](@ref), `pvt` is the current PVT solution and `runtime`
+is the elapsed signal time. This is the element type produced by [`receive`](@ref).
 
-# Fields
-- `vector_tracking_active::Bool`: whether the navigation filter is currently closing the
-  tracking loops. It starts with the first scalar fix and falls back on prolonged
-  measurement starvation.
-- `vector_tracking_members::Dictionary{Tuple{Symbol,Int},ObservationResiduals}`: every
-  member of the loop as of the filter's latest update, keyed exactly as `pvt.observations`
-  is, each with the position, transmit time and post-fit residuals that update produced for
-  it. Empty while the scalar solve is in control (nothing was filtered), so it never carries
-  a stale report.
-- `position_std`, `clock_bias_std`: the filter's own uncertainty in its position (the root
-  sum of the three position variances) and in its receiver clock bias. `NaN * m` while the
-  filter is not running. This is what `pvt.dop` cannot say: DOP is the *geometry* of the
-  satellites that were measured, and it is `nothing` altogether on an epoch carried by the
-  dynamics — where these two are the only quality figures left.
-- `measurement_deficit_duration`: how long the filter has been coasting on epochs it
-  could not solve, counted against `NavFilterConfig`'s
-  `measurement_deficit_timeout`, at which point vector tracking is abandoned. Nonzero
-  means the loop is on its way out; it is paid back down (at half rate) by solvable epochs.
+`vector_tracking_status` is what the vector loop's latest navigation update did, as
+TrackingLoops' `get_navigation_status` reports it (its `VectorTrackingStatus`: whether
+vector tracking is active, the filter's position and clock-bias uncertainty, how long it has
+coasted on epochs it could not solve, and the update's events), or `nothing` when vector
+tracking is disabled. The uncertainties are what `pvt.dop` cannot say: DOP is the
+*geometry* of the satellites that were measured, and it is `nothing` altogether on an epoch
+carried by the dynamics — where they are the only quality figures left.
 
-`pvt.observations` holds the members the update actually *measured*;
-`vector_tracking_members` holds those and the coasted ones together, so
+`vector_tracking_members` holds every member of the vector loop as of the filter's latest
+update, keyed exactly as `pvt.observations` is, each with the position, transmit time and
+post-fit residuals that update produced for it. It is empty under scalar tracking and while
+the scalar solve is in control, so it never carries a stale report. `pvt.observations`
+holds the members the update actually *measured*, so
 `setdiff(keys(vector_tracking_members), keys(pvt.observations))` is what the filter
 predicted through an obscuration. A coasted member's residual is the divergence indicator:
 it reduces to the code discriminator for a well-steered member and grows without bound for
 one drifting away, which is why it is reported rather than dropped.
 
-Current loop *membership* is not carried here: it is the `vector_controlled` flags of the
-snapshot's `sat_data`, and it describes a different instant than `vector_tracking_members`
-does — a satellite that has just joined the loop is flagged but has no entry yet, while one
-released during the latest update still has its entry (with the residual that explains the
-release) but is no longer flagged. Count the flags where you need the size of the loop.
-"""
-struct VTStatus
-    vector_tracking_active::Bool
-    vector_tracking_members::Dictionary{Tuple{Symbol,Int},ObservationResiduals}
-    position_std::typeof(1.0m)
-    clock_bias_std::typeof(1.0m)
-    measurement_deficit_duration::typeof(1.0s)
-end
-
-# Convenience: a status carrying only the loop state — no per-member report and no
-# uncertainties, as a filter that has not updated yet has neither.
-VTStatus(vector_tracking_active) = VTStatus(
-    vector_tracking_active,
-    Dictionary{Tuple{Symbol,Int},ObservationResiduals}(),
-    NaN * m,
-    NaN * m,
-    0.0s,
-)
-
-"""
-    ReceiverDataOfInterest
-
-Snapshot of the receiver after a processed chunk: `sat_data` maps each tracked satellite
-to its [`SatelliteDataOfInterest`](@ref), `pvt` is the current PVT solution, `runtime`
-is the elapsed signal time and `vt` is the [`VTStatus`](@ref) (or `nothing` when vector
-tracking is disabled). This is the element type produced by [`receive`](@ref).
+Current loop *membership* is not carried here: it is the `vector_controlled` flags of
+`sat_data`, and it describes a different instant than `vector_tracking_members` does — a
+satellite that has just joined the loop is flagged but has no entry yet, while one released
+during the latest update still has its entry (with the residual that explains the release)
+but is no longer flagged. Count the flags where you need the size of the loop.
 
 `sat_data` is a `Dictionaries.Dictionary` keyed by
 `(signal_id, prn)` — the ranging signal's id and PRN — so the same PRN can appear on
@@ -185,22 +153,27 @@ struct ReceiverDataOfInterest{S<:SatelliteDataOfInterest}
     sat_data::Dictionary{Tuple{Symbol,Int},S}
     pvt::PVTSolution
     runtime::typeof(1.0s)
-    vt::Union{Nothing,VTStatus}
+    vector_tracking_status::Union{Nothing,VectorTrackingStatus}
+    vector_tracking_members::Dictionary{Tuple{Symbol,Int},ObservationResiduals}
 end
 
-# A snapshot without a VT status: vector tracking disabled.
+# A snapshot without vector tracking.
 ReceiverDataOfInterest(
     sat_data::Dictionary{Tuple{Symbol,Int},S},
     pvt,
     runtime,
-) where {S<:SatelliteDataOfInterest} =
-    ReceiverDataOfInterest{S}(sat_data, pvt, runtime, nothing)
+) where {S<:SatelliteDataOfInterest} = ReceiverDataOfInterest{S}(sat_data, pvt, runtime)
 ReceiverDataOfInterest{S}(
     sat_data,
     pvt,
     runtime,
-) where {S<:SatelliteDataOfInterest} =
-    ReceiverDataOfInterest{S}(sat_data, pvt, runtime, nothing)
+) where {S<:SatelliteDataOfInterest} = ReceiverDataOfInterest{S}(
+    sat_data,
+    pvt,
+    runtime,
+    nothing,
+    Dictionary{Tuple{Symbol,Int},ObservationResiduals}(),
+)
 
 is_sat_healthy_at(sat_state_dict, prn) =
     haskey(sat_state_dict, prn) && is_sat_healthy(sat_state_dict[prn].decoder)
@@ -273,32 +246,20 @@ function build_sat_data(receiver_state)
     sat_data
 end
 
-# Condensed vector-tracking status for the payload: `nothing` when vector tracking is
-# disabled (a scalar tracking loop reports no navigation status), otherwise the
-# [`VTStatus`](@ref) of the vector loop's latest navigation update. The per-member report
-# is copied, since the vector loop refills it in its next update. The uncertainties are
-# `NaN` while the filter is not running, as the vector loop reports them.
-vt_status_of_interest(receiver_state) =
-    vt_status_of_interest(get_tracking_loop(receiver_state.track_state))
-vt_status_of_interest(::AbstractTrackingLoop) = nothing
-function vt_status_of_interest(tracking_loop::VectorTrackingLoop)
-    status = get_navigation_status(tracking_loop)
-    VTStatus(
-        status.vector_tracking_active,
-        copy(get_vector_tracking_members(tracking_loop)),
-        status.position_std,
-        status.clock_bias_std,
-        status.measurement_deficit_duration,
-    )
-end
+# The vector loop's members as of its latest navigation update, copied, since the vector
+# loop refills its report in its next update; none under scalar tracking.
+vector_tracking_members(::AbstractTrackingLoop) =
+    Dictionary{Tuple{Symbol,Int},ObservationResiduals}()
+vector_tracking_members(tracking_loop::VectorTrackingLoop) =
+    copy(get_vector_tracking_members(tracking_loop))
 
 """
     default_data_of_interest(receiver_state) -> ReceiverDataOfInterest
 
 Condense a `ReceiverState` into the default per-chunk payload emitted by [`receive`](@ref):
 each tracked satellite's CN0, prompt correlator value and health — keyed by
-`(signal_id, prn)` — together with the current PVT solution, the runtime and the
-vector-tracking status.
+`(signal_id, prn)` — together with the current PVT solution, the runtime, and the vector
+loop's status and members.
 
 This is the default `extract` function of [`receive`](@ref). Pass your own
 `extract(receiver_state)` to emit a different payload (e.g. raw carrier Doppler, code
@@ -307,11 +268,13 @@ what it returns. `extract` runs inside the tracking loop on a `ReceiverState` th
 next chunk mutates in place, so it must be read-only and return an immutable value.
 """
 function default_data_of_interest(receiver_state)
+    tracking_loop = get_tracking_loop(receiver_state.track_state)
     ReceiverDataOfInterest(
         build_sat_data(receiver_state),
         receiver_state.pvt,
         receiver_state.runtime,
-        vt_status_of_interest(receiver_state),
+        get_navigation_status(tracking_loop),
+        vector_tracking_members(tracking_loop),
     )
 end
 
@@ -514,7 +477,8 @@ configures the filter, which is worth doing whenever the platform or the front e
 the defaults assume vehicular dynamics and a TCXO-grade oscillator, and both the dynamics
 (`acceleration_noise_std`) and the oscillator stability (`h0`, `hm2`) materially change how
 the filter weighs its prediction against the measurements. Each payload then reports what the
-filter is doing through its [`VTStatus`](@ref).
+filter is doing through its `vector_tracking_status` and `vector_tracking_members` (see
+[`ReceiverDataOfInterest`](@ref)).
 
 Set `write_rinex = true` to additionally stream RINEX 3.05 observation and navigation files
 to disk while receiving — pseudorange, carrier phase, Doppler and C/N0 per epoch, plus the

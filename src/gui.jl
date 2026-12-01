@@ -6,8 +6,8 @@ struct GUIData{S<:SatelliteDataOfInterest}
     runtime::typeof(1.0s)
     # Whether this data carries a *new* PVT solution.
     pvt_fresh::Bool
-    # Vector-tracking status (see `VTStatus`), or `nothing` when VT is disabled.
-    vt::Union{Nothing,VTStatus}
+    # TrackingLoops' `VectorTrackingStatus`; `nothing` when vector tracking is disabled.
+    vector_tracking_status::Union{Nothing,VectorTrackingStatus}
 end
 
 # GUI data without a VT status: vector tracking disabled.
@@ -314,7 +314,13 @@ function get_gui_data_channel(
                         last_pvt_time[] = data.pvt.time
                         push!(
                             gui_data_channel,
-                            GUIData(data.sat_data, data.pvt, data.runtime, pvt_fresh, data.vt),
+                            GUIData(
+                                data.sat_data,
+                                data.pvt,
+                                data.runtime,
+                                pvt_fresh,
+                                data.vector_tracking_status,
+                            ),
                         )
                         last_gui_output[] = data.runtime
                         first[] = false

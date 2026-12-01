@@ -43,6 +43,7 @@ using TrackingLoops:
     DefaultPostCorrFilter,
     VectorTrackingLoop,
     NavFilterConfig,
+    VectorTrackingStatus,
     VT_INELIGIBLE,
     VT_BELOW_HORIZON,
     is_dataless_with_secondary_code,
