@@ -203,12 +203,12 @@ cycle-slip detection and any carrier-phase processing.
 
 The carrier phase is accumulated across every processed chunk rather than differentiated from
 the Doppler, which is what keeps it at the millimetre precision that makes a phase observable
-worth having. `Tracking` reports the phase wrapped into a single cycle; the whole cycles are
-recovered by rounding the loops' own Doppler prediction onto the measured fractional change,
-so none is lost or invented. Each arc starts from the measured carrier beat phase (the
-replica's phase with the IF ramp taken out), and its ambiguity is a whole number of cycles
-chosen near the arc's first pseudorange, so the fractional part of `L` is the measured one and
-the ambiguities of two satellites differ by whole cycles.
+worth having. `Tracking` counts it from the carrier NCO, every whole cycle and without the
+intermediate frequency (`get_accumulated_carrier_phase`), and an arc differences that count
+against its value at the arc's start. Each arc starts from the measured carrier beat phase
+(the replica's phase with the IF ramp taken out), and its ambiguity is a whole number of
+cycles chosen near the arc's first pseudorange, so the fractional part of `L` is the
+measured one and the ambiguities of two satellites differ by whole cycles.
 
 Under vector tracking the navigation filter sets each satellite's carrier NCO, so the
 replica drifts off the carrier; the residual PLL's estimate of that drift
