@@ -29,9 +29,8 @@ GUIData(
 # L1C civil signal keeps "L1C" so it is not confused with L1 C/A ("L1"). The band token is
 # right-padded to the widest name (3 chars — "E5a", "L1C", "B2a" and the rest) so every
 # label is the same width and the bars line up in a column regardless of band. Every PRN
-# still fits two digits, BeiDou's 63 included.
-const CONSTELLATION_LETTERS =
-    Dict(:GPS => "G", :Galileo => "E", :GLONASS => "R", :BeiDou => "C", :Other => "?")
+# still fits two digits, BeiDou's 63 included. The letter is RINEXParser's
+# `satellite_system`, which the RINEX files are written with (`SATELLITE_SYSTEM_LETTERS`).
 
 # Band token per signal. Deliberately *not* `GNSSSignals.get_band_name`: band identity
 # there is by RF frequency, so that names the band — `get_band_name(GalileoE1B)` is "L1",
@@ -116,6 +115,11 @@ const DISPLAYED_SIGNALS = (
 const SIGNAL_CONSTELLATIONS =
     Dict(get_signal_id(S) => get_constellation_id(S) for S in DISPLAYED_SIGNALS)
 
+# RINEX satellite-system letter of each displayed signal, from RINEXParser's
+# `satellite_system`, so a satellite reads the same in the GUI as in the RINEX files.
+const SATELLITE_SYSTEM_LETTERS =
+    Dict(get_signal_id(S) => string(satellite_system(S)) for S in DISPLAYED_SIGNALS)
+
 # Display rank of each signal — its position in `DISPLAYED_SIGNALS`. Only ever compared
 # within one constellation and PRN (see `sat_sort_key`), so one global ordering suffices.
 const SIGNAL_ORDER = Dict(get_signal_id(S) => i for (i, S) in enumerate(DISPLAYED_SIGNALS))
@@ -140,7 +144,7 @@ constellation_name(constellation::Symbol) =
     get(CONSTELLATION_NAMES, constellation, string(constellation))
 
 function sat_label(signal_id::Symbol, prn::Integer)
-    letter = get(CONSTELLATION_LETTERS, constellation_of(signal_id), "?")
+    letter = get(SATELLITE_SYSTEM_LETTERS, signal_id, "?")
     band = get(BAND_ABBREVIATIONS, signal_id, string(signal_id))
     string(letter, lpad(prn, 2, '0'), " ", rpad(band, 3))
 end
