@@ -87,7 +87,7 @@ end
 
 # A minimal `GUIData` carrying a real fix — four GPS L1 satellites plus a position/velocity/
 # time solution — for the header- and held-fix tests below.
-function fixed_gui_data(; runtime = 10.0u"s", pvt_fresh = true)
+function fixed_gui_data(; runtime = 10.0u"s", new_pvt_available = true)
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{SVector{2,ComplexF64}}
     sat_keys = [(:GPSL1CA, 3), (:GPSL1CA, 12), (:GPSL1CA, 23), (:GPSL1CA, 10)]
     GNSSReceiver.GUIData(
@@ -113,7 +113,7 @@ function fixed_gui_data(; runtime = 10.0u"s", pvt_fresh = true)
             ),
         ),
         runtime,
-        pvt_fresh,
+        new_pvt_available,
     )
 end
 
@@ -208,9 +208,9 @@ end
 
 @testset "GUI header flags a stale fix" begin
     # A fix is on screen, but the receiver produced no new one for this frame
-    # (`pvt_fresh = false`) and the stream is still running: that — and only that — is
-    # "stale". The stream-ended case above must not use this wording.
-    out = render_gui_text(gui_model(fixed_gui_data(; pvt_fresh = false)))
+    # (`new_pvt_available = false`) and the stream is still running: that — and only that —
+    # is "stale". The stream-ended case above must not use this wording.
+    out = render_gui_text(gui_model(fixed_gui_data(; new_pvt_available = false)))
     @test occursin("stale (no new fix)", out)
     @test !occursin("stream ended", out)
 end
