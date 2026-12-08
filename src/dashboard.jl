@@ -191,14 +191,14 @@ function view(m::ReceiverModel, f::Frame)
     rows = split_layout(Layout(Vertical, [Fixed(1), Fill(), Fixed(1)]), f.area)
     header, body, footer = rows[1], rows[2], rows[3]
 
-    fresh = gui_data !== nothing && gui_data.pvt_fresh
+    new_pvt_available = gui_data !== nothing && gui_data.new_pvt_available
     # "stale" only once a fix is being held frozen (a re-emitted old solution) — not while
     # still searching/decoding, where there is simply no fix yet. Once the stream has ended
     # the frozen frame is expected, so show "stream ended" instead of "stale".
     has_fix = gui_data !== nothing && !isnothing(gui_data.pvt.time)
     rt = gui_data === nothing ? 0.0 : round(ustrip(s, gui_data.runtime); digits = 1)
     status = ended ? "  │  stream ended (press q to quit)" :
-             (has_fix && !fresh ? "  │  stale (no new fix)" : "")
+             (has_fix && !new_pvt_available ? "  │  stale (no new fix)" : "")
     hdr = " ● GNSSReceiver  │  run time $(rt) s" * status
     hx = set_string!(buf, header.x, header.y, hdr,
         tstyle(:title, bold = true); max_x = right(header))
@@ -239,7 +239,16 @@ function view(m::ReceiverModel, f::Frame)
     botcols = split_layout(Layout(Horizontal, [Percent(42), Fill()]), botrow)
     _render_cn0(buf, topcols[1], gui_data, num_dots)
     _render_skyplot(buf, topcols[2], gui_data, num_dots)
-    _render_position(buf, botcols[1], gui_data, last_fix, show_diag, fresh, ended, num_dots)
+    _render_position(
+        buf,
+        botcols[1],
+        gui_data,
+        last_fix,
+        show_diag,
+        new_pvt_available,
+        ended,
+        num_dots,
+    )
     _render_map(m, buf, botcols[2], last_fix, num_dots)
 
     diaghint = show_diag ? "[d] hide diagnostics" : "[d] diagnostics"
@@ -510,7 +519,16 @@ function _legend_ansi(present)
     String(take!(io.io))
 end
 
-function _render_position(buf, area::Rect, gui_data, last_fix, show_diag, fresh, ended, num_dots)
+function _render_position(
+    buf,
+    area::Rect,
+    gui_data,
+    last_fix,
+    show_diag,
+    new_pvt_available,
+    ended,
+    num_dots,
+)
     inner = render(Block(; title = PVT_PANEL_TITLE, border_style = tstyle(:border),
             title_style = tstyle(:accent, bold = true)), area, buf)
     live = gui_data !== nothing && !isnothing(gui_data.pvt.time)
@@ -551,7 +569,7 @@ function _render_position(buf, area::Rect, gui_data, last_fix, show_diag, fresh,
     labelw = maximum(length(first(r)) for r in pvt_rows) + 1  # +1 for the colon
     # A stale (re-emitted) fix or a held last-fix is dimmed so a frozen position is not
     # read as live.
-    base_style = (fresh && live) ? tstyle(:text) : tstyle(:text_dim)
+    base_style = (new_pvt_available && live) ? tstyle(:text) : tstyle(:text_dim)
     if !live
         # The displayed fix is older than the current frame. Say *why* it is frozen: after
         # the stream ends nothing is being re-acquired, and claiming otherwise contradicts
