@@ -318,7 +318,7 @@ function process(
         last_time_acquisition_ran,
         pvt,
         navigation_update_index,
-        runtime + signal_duration,
+        advance_runtime(runtime, size(first(meas), 1), sampling_freq),
         last_time_pvt_ran,
         receiver_state.code_lock_cn0_threshold,
     )
@@ -327,9 +327,19 @@ end
 # Advance the navigation solution, dispatched on the tracking loop. Returns the new
 # `(pvt, last_time_pvt_ran)`.
 
-# Index of the `pvt_update_interval` epoch that time `t` falls in. `runtime` is summed
-# chunk by chunk in floating point and can land a hair short of an epoch boundary,
-# so `t` is snapped to the sample grid before dividing.
+# The receiver time after `num_samples` more samples. Counted in samples rather than summed
+# chunk by chunk: a chunk's duration is rarely exact in binary, and summing it lets the
+# runtime drift off the sample grid, by 16 µs over a day of 4 ms chunks at 2.048 MHz. The
+# RINEX carrier phase takes the intermediate frequency's ramp out over the runtime, so the
+# drift would shift every new arc's fractional phase by the intermediate frequency times it.
+advance_runtime(runtime, num_samples, sampling_freq) = uconvert(
+    s,
+    (round(Int, ustrip(NoUnits, runtime * sampling_freq)) + num_samples) / sampling_freq,
+)
+
+# Index of the `pvt_update_interval` epoch that time `t` falls in. `runtime` is a whole
+# number of samples, but `t * sampling_freq` can land a hair off it in floating point, so
+# `t` is snapped to the sample grid before dividing.
 pvt_epoch(t, pvt_update_interval, sampling_freq) = fld(
     round(Int, ustrip(NoUnits, t * sampling_freq)),
     ustrip(NoUnits, pvt_update_interval * sampling_freq),
