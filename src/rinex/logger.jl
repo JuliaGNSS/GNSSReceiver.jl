@@ -30,12 +30,12 @@ Base.@kwdef mutable struct ReceiverClockPhase
 end
 
 """
-    EpochSteering
+    ObsEpochGrid
 
 Where the observation epochs stand on the grid of `RinexConfig.interval`, for
 [`obs_epoch_timing`](@ref).
 """
-Base.@kwdef mutable struct EpochSteering
+Base.@kwdef mutable struct ObsEpochGrid
     # How long [s] a solution is carried on to the chunks after it.
     max_solution_age::Float64
     # Epoch of the last PVT solution, to spot the chunk a fresh fix arrived on, and the
@@ -99,7 +99,7 @@ Base.@kwdef mutable struct RinexLogger
     # found a preamble at (see `note_decoder_sync!`).
     decoder_syncs::Dict{Tuple{Symbol,Int},Tuple{Int,Float64}} =
         Dict{Tuple{Symbol,Int},Tuple{Int,Float64}}()
-    steering::EpochSteering
+    epoch_grid::ObsEpochGrid
     clock::ReceiverClockPhase = ReceiverClockPhase()
     # Receiver time [s] the ephemerides were last offered at.
     last_nav_runtime::Float64 = -Inf
@@ -171,7 +171,7 @@ function RinexLogger(
         nav_writer,
         # A solution is carried on over a couple of update intervals: a vector-loop solution
         # is dated up to one interval back, and a scalar one may come a chunk late.
-        steering = EpochSteering(;
+        epoch_grid = ObsEpochGrid(;
             max_solution_age = 2 * ustrip(s, pvt_update_interval),
         ),
     )

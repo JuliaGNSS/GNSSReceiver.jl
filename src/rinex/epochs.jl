@@ -37,12 +37,12 @@ end
 # one (see [`RinexLogger`](@ref)).
 function obs_epoch_timing(logger::RinexLogger, receiver_state)
     isnothing(logger.config.obs_file) && return nothing
-    steering = logger.steering
+    epoch_grid = logger.epoch_grid
     runtime = ustrip(s, receiver_state.runtime)
-    previous_runtime = steering.previous_runtime
-    previous_slot = steering.previous_slot
-    steering.previous_runtime = runtime
-    steering.previous_slot = nothing
+    previous_runtime = epoch_grid.previous_runtime
+    previous_slot = epoch_grid.previous_slot
+    epoch_grid.previous_runtime = runtime
+    epoch_grid.previous_slot = nothing
     interval = ustrip(s, logger.config.interval)
     isfinite(previous_runtime) &&
         runtime - previous_runtime > interval &&
@@ -52,17 +52,17 @@ function obs_epoch_timing(logger::RinexLogger, receiver_state)
     isempty(pvt.observations) && return nothing
     # The solution's epoch is the receive time it solved for, clock bias applied, where the
     # solver measured (see `solution_runtime`).
-    if pvt.time != steering.last_pvt_time
-        steering.last_pvt_time = pvt.time
-        steering.solution_runtime =
+    if pvt.time != epoch_grid.last_pvt_time
+        epoch_grid.last_pvt_time = pvt.time
+        epoch_grid.solution_runtime =
             solution_runtime(get_tracking_loop(receiver_state.track_state), runtime)
     end
     # The measurement instant: the end of this chunk, where every observable below is read.
     # The solution's epoch is carried there over the span of receiver time in between, which
     # the receiver clock's drift scales onto system time. A solution that stopped coming
     # (too few satellites) is not carried on for long.
-    span = runtime - steering.solution_runtime
-    span > steering.max_solution_age && return nothing
+    span = runtime - epoch_grid.solution_runtime
+    span > epoch_grid.max_solution_age && return nothing
     # The epoch's week and time of week on the file's time system, the whole weeks taken
     # off in integer seconds (`get_time_of_week`): the absolute count, around 1.2e9 s, would
     # leave a `Float64` only 0.2 µs, 70 m of pseudorange.
@@ -82,7 +82,7 @@ function obs_epoch_timing(logger::RinexLogger, receiver_state)
     index = floor(Int, receive_time / interval)
     time_of_week = index * interval
     slot = (week, index)
-    steering.previous_slot = slot
+    epoch_grid.previous_slot = slot
     if isnothing(previous_slot)
         receive_time - time_of_week < runtime - previous_runtime || return nothing
     else
@@ -90,8 +90,8 @@ function obs_epoch_timing(logger::RinexLogger, receiver_state)
     end
     # A solution update can step the receive time back across a grid point that was already
     # written; it is not written twice.
-    !isnothing(steering.last_written) && slot <= steering.last_written && return nothing
-    steering.last_written = slot
+    !isnothing(epoch_grid.last_written) && slot <= epoch_grid.last_written && return nothing
+    epoch_grid.last_written = slot
 
     ObsEpochTiming(
         week,
