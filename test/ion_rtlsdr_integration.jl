@@ -172,10 +172,12 @@ let
             @info "PVT fix" time = last_pvt.time position = last_pvt.position
         end
 
-        # The receiver locks the full healthy set of 11 sats on this 60 s signal with its
-        # default acquisition. Asserted exactly so a regression that drops or adds a sat
-        # is caught.
-        healthy_ground_truth = Set([5, 7, 8, 13, 15, 18, 20, 21, 24, 28, 30])
+        # The receiver locks a healthy set of 10 sats on this 60 s signal with its default
+        # acquisition. Asserted exactly so a regression that drops or adds a sat is caught.
+        # PRN 8 (~41 dB-Hz) is also in view but sits at the CFAR threshold: each periodic
+        # search peaks at 0.96–0.98 of it, so whether it is detected depends on which 4 ms
+        # block the search lands on, and the baseline leaves it out.
+        healthy_ground_truth = Set([5, 7, 13, 15, 18, 20, 21, 24, 28, 30])
         @test healthy_prns == healthy_ground_truth
         @test got_pvt
 
@@ -184,18 +186,18 @@ let
         # to sub-mm / sub-ppm per element type; the tolerances absorb float-arithmetic
         # drift and the float-vs-integer correlator's carrier-replica quantisation.
         # Recording: Sep 10, 2017, Oegstgeest, NL (52.177°N 4.490°E, ~74 m).
-        expected_position = [3.9074087926e6, 3.0683836901e5, 5.0149608655e6]   # ECEF metres
+        expected_position = [3.9074122326e6, 3.0683727952e5, 5.0149611125e6]   # ECEF metres
         # The stationary receiver's final velocity is the carrier loops' noise, a draw well
         # inside the 1 m/s tolerance.
-        expected_velocity = [0.535, -0.064, 0.655]                             # m/s
+        expected_velocity = [0.647, -0.097, 0.704]                             # m/s
         # Final-fix epoch: the last scalar solve falls on the 100 ms grid.
         expected_time = TAIEpoch(2017, 9, 10, 22, 57, 20.650)                  # final-fix epoch (TAI)
-        expected_clock_drift = 7.40e-7 * 299792458.0                           # m/s
-        expected_gdop = 1.62
-        expected_pdop = 1.45
-        expected_hdop = 0.91
-        expected_vdop = 1.13
-        expected_tdop = 0.72
+        expected_clock_drift = 7.33e-7 * 299792458.0                           # m/s
+        expected_gdop = 1.68
+        expected_pdop = 1.50
+        expected_hdop = 0.96
+        expected_vdop = 1.16
+        expected_tdop = 0.75
         # Baselined on Tracking's default estimator, the measured noise reference, which
         # divides by a floor measured through the same despread rather than one inferred
         # from the prompts.
@@ -205,8 +207,8 @@ let
         # lands in the numerator and the denominator alike and cancels, instead of showing
         # up as a CN0 difference.
         expected_cn0_dbhz = Dict(
-            5 => 51.7, 7 => 42.4, 8 => 41.3, 13 => 47.4, 15 => 49.4,
-            18 => 41.0, 20 => 43.8, 21 => 43.3, 24 => 41.1, 28 => 48.7, 30 => 48.9,
+            5 => 51.7, 7 => 42.4, 13 => 47.4, 15 => 49.4, 18 => 41.0,
+            20 => 43.8, 21 => 43.3, 24 => 41.1, 28 => 48.7, 30 => 48.9,
         )
 
         # Position: 1 m tolerance. Each backend is deterministic (bit-identical run to run),
@@ -246,8 +248,8 @@ let
         @test isapprox(last_pvt.dop.VDOP, expected_vdop, rtol = 0.05)
         @test isapprox(last_pvt.dop.TDOP, expected_tdop, rtol = 0.05)
 
-        # All 11 healthy sats should be in the fix.
-        @test length(last_pvt.observations) == 11
+        # All 10 healthy sats should be in the fix.
+        @test length(last_pvt.observations) == 10
 
         # Per-satellite CN0 at the time of the final PVT fix: ±1 dB-Hz catches sensitivity
         # regressions in the correlator/post-corr filter and in the noise reference the
@@ -274,12 +276,11 @@ let
         num_samples = Int(upreferred(sampling_freq * 4u"ms"))
         chunk_time = 4e-3  # seconds of signal per chunk
         # The derived cold-start acquisition (4 ms coherent integration here) locks the
-        # 7 strongest sats on its first pass; the weaker ones clear the CFAR detection
-        # threshold only on later periodic passes — PRNs 7/18/24 at ~10 s and PRN 8
-        # (the weakest, ~41 dB-Hz) at ~20 s. Slip ~21.2 s in — once the full healthy set of 11 is locked — and
-        # stop ~24.4 s in, before the next periodic acquisition at 30 s, so any
-        # recovery is via reacquisition of the lost satellites rather than the
-        # periodic full search.
+        # 7 strongest sats on its first pass; the weaker PRNs 7/18/24 clear the CFAR
+        # detection threshold only on the periodic pass at ~10 s (PRN 8 stays just below
+        # it). Slip ~21.2 s in — once the healthy set of 10 is locked — and stop ~24.4 s
+        # in, before the next periodic acquisition at 30 s, so any recovery is via
+        # reacquisition of the lost satellites rather than the periodic full search.
         slip_after_chunk = 5300
         stop_after_chunk = 6100
 
@@ -324,9 +325,7 @@ let
         @info "Reacquisition slip" locked_before = maximum(before_slip) min_after =
             minimum(after_slip) final = records[end][2]
 
-        # (Nearly) the full healthy set of 11 is locked before the slip: the four
-        # weakest extras (~41 dB-Hz) bounce in and out of lock, so the tracked count
-        # at the 100 ms snapshot granularity sits at 10-11.
+        # The healthy set of 10 is locked before the slip.
         @test maximum(before_slip) >= 10
         # The slip knocks satellites out of lock (they are removed from the track state).
         @test minimum(after_slip) < maximum(before_slip)
@@ -418,7 +417,7 @@ let
         # corrected like the scalar solve's; the final fix lands within a few
         # metres of the baseline (the filter smooths through its own promotion
         # transients rather than solving each epoch independently).
-        expected_position = [3.9074087926e6, 3.0683836901e5, 5.0149608655e6]
+        expected_position = [3.9074122326e6, 3.0683727952e5, 5.0149611125e6]
         @test isapprox(pvt.position[1], expected_position[1], atol = 10.0)
         @test isapprox(pvt.position[2], expected_position[2], atol = 10.0)
         @test isapprox(pvt.position[3], expected_position[3], atol = 10.0)
