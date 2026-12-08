@@ -187,6 +187,20 @@ end
     @test all(t -> isapprox(t, 0.1u"s"; atol = 1e-9u"s"), diff(solve_times))
 end
 
+@testset "The runtime stays on the sample grid" begin
+    # A day of 4 ms chunks at 2.048 MHz. Summed, the chunk durations drift 16 µs off the
+    # sample grid; counted in samples, the runtime is the day to the last bit.
+    sampling_freq = 2.048e6Hz
+    num_samples = 8192
+    num_chunks = 21_600_000
+    runtime = 0.0u"s"
+    for _ = 1:num_chunks
+        runtime = GNSSReceiver.advance_runtime(runtime, num_samples, sampling_freq)
+    end
+    @test runtime == num_chunks * num_samples / sampling_freq
+    @test runtime == 86400.0u"s"
+end
+
 # Helpers for the reacquisition-path tests below. A satellite is "out of lock" once
 # its code lock detector has accumulated out-of-lock time past its threshold; we build
 # that state directly instead of driving many `update` calls through `process`.
