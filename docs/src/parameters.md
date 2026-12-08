@@ -160,7 +160,7 @@ handover tolerance without making a genuine signal loss slower to notice. Measur
 synthetic handovers at this receiver's own worst-case residual, a satellite with a few dB of
 margin barely draws on it — at most 28 ms on GPS L1 C/A from 34 dB-Hz up — but nearer the
 30 dB-Hz threshold the demand reaches 320 ms on GPS L1 C/A at 32 dB-Hz, more than the 200 ms
-steady-state dwell tolerates, which is why a single un-staged dwell drops it.
+steady-state allowance tolerates, which is why a single un-staged allowance drops it.
 
 Ranging is gated separately from tracking, and on a *later* criterion. A satellite in its
 pull-in stage is still *kept* — that is the point — but it does not contribute to the PVT
@@ -184,7 +184,7 @@ shorter than the run the evidence path never fires at all, at any C/N0. The back
 enough signal has *elapsed* — two code-loop time constants — with its out-of-lock clock paid
 down to zero. What it shortens is the *length* of the clean run it asks for, not the
 requirement that the channel be clean: a channel failing steadily enough never to pay its debt
-off is dropped by the dwell rather than admitted here. What it concedes is a few metres of
+off is dropped by the timer rather than admitted here. What it concedes is a few metres of
 extra code-phase thermal jitter (1σ of 0.039 chip, 11 m, at 30 dB-Hz against 0.004 chip,
 1.2 m, at 45), not a converging handover bias.
 
@@ -203,7 +203,7 @@ The detector timings come in two kinds, and only one of them scales with the ran
 **primary code period** `T`:
 
 - **Evidence counts** — the warm-up, the clean run that ends the pull-in stage, and the
-  steady-state dwells — count how much of a detector's statistic it has seen, and both
+  steady-state allowances — count how much of a detector's statistic it has seen, and both
   statistics are built record by record, one record per code period. So they are counts of
   `T`, and the same count means the same evidence on every signal.
 - **Handover timings** — the pull-in window and allowance, the clean run that admits a
@@ -213,13 +213,14 @@ The detector timings come in two kinds, and only one of them scales with the ran
   one) and narrows to 18 Hz once locked. So these are durations, the same on every signal
   unless an evidence count they are floored at is longer.
 
-| Signal | Code period | Warm-up (80 `T`) | Code dwell (200 `T`) | Pull-in allowance (600 ms) | Ranging ready (≥ 80 `T` + max(200 `T`, 600 ms)) | Ranging backstop (2 s) |
+| Signal | Code period | Warm-up (80 `T`) | Code allowance (200 `T`) | Pull-in allowance (600 ms) | Ranging ready (≥ 80 `T` + max(200 `T`, 600 ms)) | Ranging backstop (2 s) |
 |---|---|---|---|---|---|---|
 | GPS L1 C/A | 1 ms | 80 ms | 200 ms | 600 ms | ≥ 680 ms | 2 s |
 | Galileo E1B | 4 ms | 320 ms | 800 ms | 800 ms¹ | ≥ 1.12 s | 2 s |
 | GPS L1C-D | 10 ms | 800 ms | 2 s | 2 s¹ | ≥ 2.8 s | 2.8 s² |
 
-¹ Floored at the code dwell, so on these signals the code detector is effectively unstaged.
+¹ Floored at the code allowance, so on these signals the code detector is effectively
+unstaged.
 ² Floored at the earliest the evidence path can fire.
 
 "Ranging ready" is the evidence path — the warm-up plus an uninterrupted run — so it is a
@@ -228,16 +229,17 @@ GPS L1 C/A from 34 dB-Hz up, because the carrier loop has its own Doppler pull-i
 the phase-lock indicator stops resetting the run. On Galileo E1B and GPS L1C-D the loops have
 settled well before the floor: their residual code phase is under 0.008 and 0.03 chip by
 0.5 s. "Ranging backstop" is the timer that bounds the wait for a satellite whose evidence
-never comes cleanly. The carrier detector's own dwell is 4000 `T` (4 s on GPS L1 C/A) and,
-being floored at that, is unstaged: it clears outright on any favourable chunk, so declaring
-loss already needs a consecutive run of failures far longer than any handover transient.
+never comes cleanly. The carrier detector's own allowance is 4000 `T` (4 s on GPS L1 C/A)
+and, being floored at that, is unstaged: it clears outright on any favourable chunk, so
+declaring loss already needs a consecutive run of failures far longer than any handover
+transient.
 
-Counted the other way round, each kind goes wrong. A dwell fixed in seconds means something
-different on every signal: 200 ms is 200 records on GPS L1 C/A but only 50 on Galileo E1B and
-20 on GPS L1C-D, too few to ride out a handover on the slower signals. And a handover timing
-counted in code periods makes a Galileo E1B satellite wait four times and a GPS L1C-D one ten
-times as long as GPS L1 C/A for ranging, although their loops settle as fast. The GPS L1 C/A
-timings are the same either way.
+Counted the other way round, each kind goes wrong. An allowance fixed in seconds means
+something different on every signal: 200 ms is 200 records on GPS L1 C/A but only 50 on
+Galileo E1B and 20 on GPS L1C-D, too few to ride out a handover on the slower signals. And a
+handover timing counted in code periods makes a Galileo E1B satellite wait four times and a
+GPS L1C-D one ten times as long as GPS L1 C/A for ranging, although their loops settle as
+fast. The GPS L1 C/A timings are the same either way.
 
 A healthy satellite is therefore ranging-ready within `receive`'s default 2 s
 `time_in_lock_before_calculating_pvt` on GPS L1 C/A and Galileo E1B, so that gate still binds

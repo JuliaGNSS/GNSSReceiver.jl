@@ -208,8 +208,8 @@ const DEFAULT_CODE_LOCK_CN0_THRESHOLD = 30.0dBHz
 
 # CFAR false-alarm probability of acquisition detection, the sole acquisition detector (no
 # C/N₀ floor). Fixed rather than a keyword: a false detection costs little, as the code
-# lock detector drops it within its dwell, and the receiver sets acquisition's sensitivity
-# through the coherent integration length instead.
+# lock detector drops it within its allowance, and the receiver sets acquisition's
+# sensitivity through the coherent integration length instead.
 const ACQUISITION_PFA = 1e-4
 
 struct ReceiverSatState{DS<:GNSSDecoderState}

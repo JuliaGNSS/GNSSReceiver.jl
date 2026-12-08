@@ -15,13 +15,14 @@ timers.
 The detectors' timings answer two different questions, and they scale differently.
 
 **Evidence counts** — the warm-up, the clean run that confirms the handover is over, and the
-steady-state out-of-lock dwells — measure how much of a detector's own statistic it has
+steady-state out-of-lock allowances — measure how much of a detector's own statistic it has
 seen. Both statistics are built record by record (the C/N0 of each record; the phase-lock
 indicator's averages, which TrackingLoops advances once per record), and a record is one
 primary code period `T`, so these are counts of `T`: the same count then means the same
 amount of evidence on every signal (on GPS L1 C/A, `T = 1 ms`, so 200 code periods *is*
-200 ms). In seconds it would not: a 200 ms dwell is only 50 records on Galileo E1B and 20 on
-GPS L1C-D, too few for the detectors to tell a fade from a lost signal on the slower codes.
+200 ms). In seconds it would not: a 200 ms allowance is only 50 records on Galileo E1B and
+20 on GPS L1C-D, too few for the detectors to tell a fade from a lost signal on the slower
+codes.
 
 **Handover settling** — how long the pull-in stage lasts, how much out-of-lock time it
 tolerates, and when a satellite may be ranged on — waits for the tracking loops to walk the
@@ -47,13 +48,13 @@ counts. The fields themselves are all in seconds.
 abstract type AbstractLockDetector end
 
 """
-    LockDwell
+    LockTimer
 
-The out-of-lock dwell shared by the receiver's lock detectors: a timer that accumulates
-while the detector's statistic reports "no usable signal" and declares lock lost once it
-reaches a threshold. Both [`CodeLockDetector`](@ref) and [`CarrierLockDetector`](@ref) hold
-one, so the handover staging below is defined in exactly one place. Its evidence counts are
-counts of one primary code period and its handover timings are durations — see
+The out-of-lock timer shared by the receiver's lock detectors: it accumulates while the
+detector's statistic reports "no usable signal" and declares lock lost once it reaches a
+threshold. Both [`CodeLockDetector`](@ref) and [`CarrierLockDetector`](@ref) hold one, so
+the handover staging below is defined in exactly one place. Its evidence counts are counts
+of one primary code period and its handover timings are durations — see
 [`AbstractLockDetector`](@ref) for why.
 
 ## Why there are two stages
@@ -74,22 +75,23 @@ time is small for a satellite with margin: at most 28 ms on GPS L1 C/A from 34 d
 on Galileo E1B from 31 dBHz up, and none on GPS L1C-D from 32 dBHz up. Nearer the 30 dBHz
 threshold it grows — 0.51 s on GPS L1C-D at 31 dBHz, and up to 320 ms on GPS L1 C/A at 32 dBHz
 for the satellites the loop holds at all (its wide, FLL-assisted pull-in loses about half of
-those handovers outright) — which is more than the 200 ms steady-state dwell GPS L1 C/A gets,
-so a single un-staged dwell would drop them. The carrier detector's demand is larger, up to
-1.6 s on GPS L1 C/A at 34 dBHz and 0.23 s at 38, because the FLL has to pull in the residual
-Doppler before `cos(2φ)` stops averaging to zero; on the longer codes it stays under 25 ms.
+those handovers outright) — which is more than the 200 ms steady-state allowance GPS L1 C/A
+gets, so a single un-staged allowance would drop them. The carrier detector's demand is
+larger, up to 1.6 s on GPS L1 C/A at 34 dBHz and 0.23 s at 38, because the FLL has to pull
+in the residual Doppler before `cos(2φ)` stops averaging to zero; on the longer codes it
+stays under 25 ms.
 
-So the dwell has two stages:
+So the timer has two stages:
 
   * **pull-in**, from construction: tolerates `pull_in_out_of_lock_time_threshold`, sized to
     survive the whole handover transient with margin over the measured worst case;
   * **steady state**, latched permanently once the handover is over: tolerates the tighter
     `out_of_lock_time_threshold`.
 
-Two stages rather than one long dwell, because they answer different questions. A single dwell
-would have to be ≳600 ms on GPS L1 C/A to be safe, and would then take three times as long to
-notice a satellite that genuinely disappeared. Staging buys handover tolerance without paying
-for it in steady-state detection latency.
+Two stages rather than one long allowance, because they answer different questions. A single
+allowance would have to be ≳600 ms on GPS L1 C/A to be safe, and would then take three times
+as long to notice a satellite that genuinely disappeared. Staging buys handover tolerance
+without paying for it in steady-state detection latency.
 
 The handover counts as over on *either* of two conditions:
 
@@ -99,10 +101,10 @@ The handover counts as over on *either* of two conditions:
   * `pull_in_time_threshold` has elapsed and the accumulated out-of-lock time is under the
     steady-state threshold — the backstop for a satellite that never quite settles.
 
-Both are needed. Without the evidence-based one, a satellite that converged immediately would
-still be treated as pulling in until the timer expired, and a fade during that window would
-take the *pull-in* dwell to notice. Without the timer, a satellite that never strings together
-a clean run never leaves the stage.
+Both are needed. Without the evidence-based one, a satellite that converged immediately
+would still be treated as pulling in until the timer expired, and a fade during that window
+would take the *pull-in* allowance to notice. Without the timer, a satellite that never
+strings together a clean run never leaves the stage.
 
 Requiring the accumulated time to be under the steady-state threshold before latching matters
 too: otherwise a satellite sitting comfortably inside the generous pull-in threshold would be
@@ -119,8 +121,8 @@ the steady-state threshold, which is exactly the discontinuity the latch guard p
 
 ## Why ranging readiness is a separate, later latch
 
-`pulled_in` answers "may the dwell tighten?" and wants to fire *early*, so a fade after a
-successful handover is caught on the steady-state timescale. A pseudorange consumer needs
+`pulled_in` answers "may the allowance tighten?" and wants to fire *early*, so a fade after
+a successful handover is caught on the steady-state timescale. A pseudorange consumer needs
 something different and slower: the **code loop** to have settled. Those two conflict, and
 measurement shows one threshold cannot serve both.
 
@@ -129,8 +131,8 @@ GPS L1 C/A satellite reads healthy almost immediately while its DLL (`1/B_n` = 1
 walking the handover error in. Measured at the same 0.25-chip handover, the residual code
 phase at 34 to 38 dBHz is 0.16 to 0.20 chip after 200 ms — **47 to 59 m of pseudorange
 error** — falling to 0.02 to 0.11 chip, 6 to 32 m, by 600 ms. So there are two latches over
-the same `settled_time`: `confirm_time_threshold` (200 code periods) tightens the dwell, and
-`ranging_confirm_time_threshold` (600 ms) admits the satellite to ranging via
+the same `settled_time`: `confirm_time_threshold` (200 code periods) tightens the allowance,
+and `ranging_confirm_time_threshold` (600 ms) admits the satellite to ranging via
 [`is_ranging_ready`](@ref). It is floored at the confirm run, since ranging can never be ready
 before the handover is over — and on GPS L1C-D, whose 200 code periods are 2 s, that floor is
 what binds.
@@ -178,17 +180,18 @@ weaker guard — "the clock is within what steady state tolerates" — reads lik
 `pulled_in`'s timer uses, but the two are not the same test. `pulled_in`'s guard exists to
 stop the *threshold switch itself* from declaring loss, so it is only ever consulted where the
 pull-in allowance exceeds the steady-state one. A health guard has to be reachable instead,
-and the tolerance form is not: the clock can never exceed `elapsed - warm_up_time_threshold`,
-so wherever the dwell outlasts the backstop it cannot fail before the timer fires. The carrier
-detector is exactly that case — a 4000-code-period dwell, 4 s even on GPS L1 C/A, against a
-2 s backstop — and under the tolerance form a channel whose phase-lock indicator had never once
-passed would be admitted to ranging at 2 s, then held there by `resets_on_lock` on one
-favourable chunk in a thousand. Requiring zero is reachable for both detectors (a single
-favourable chunk clears it under `resets_on_lock`, a repaid debt otherwise), cannot be made
-vacuous by any configuration, and keeps the deterministic case the backstop exists for: a
-disturbance recurring faster than the clean run still leaves the clock at zero between
-disturbances, whereas a channel failing steadily enough never to pay its debt off is dropped
-by `is_in_lock` rather than admitted here.
+and the tolerance form is not: the clock can never exceed
+`elapsed - warm_up_time_threshold`, so wherever the allowance outlasts the backstop it
+cannot fail before the timer fires. The carrier detector is exactly that case — a
+4000-code-period allowance, 4 s even on GPS L1 C/A, against a 2 s backstop — and under the
+tolerance form a channel whose phase-lock indicator had never once passed would be admitted
+to ranging at 2 s, then held there by `resets_on_lock` on one favourable chunk in a
+thousand. Requiring zero is reachable for both detectors (a single favourable chunk clears
+it under `resets_on_lock`, a repaid debt otherwise), cannot be made vacuous by any
+configuration, and keeps the deterministic case the backstop exists for: a disturbance
+recurring faster than the clean run still leaves the clock at zero between disturbances,
+whereas a channel failing steadily enough never to pay its debt off is dropped by
+`is_in_lock` rather than admitted here.
 
 Two code-loop time constants (`1/B_n` = 1 s) rather than anything shorter,
 because the backstop admits a measurement it has not seen clean evidence for, and what the
@@ -214,7 +217,7 @@ declaring loss needs a *consecutive* run of failures. The carrier detector uses 
 marginal satellite's phase-lock indicator dips below threshold intermittently and a paying-back
 accumulator would random-walk across any threshold.
 """
-struct LockDwell
+struct LockTimer
     elapsed::typeof(1.0s)
     out_of_lock_time::typeof(1.0s)
     # Uninterrupted favourable signal time; reset by any out-of-lock verdict.
@@ -235,29 +238,30 @@ struct LockDwell
 end
 
 """
-    LockDwell(; reference_integration_time, kwargs...)
+    LockTimer(; reference_integration_time, kwargs...)
 
-Build a dwell whose evidence counts — `warm_up_code_periods`, `confirm_code_periods` and
+Build a timer whose evidence counts — `warm_up_code_periods`, `confirm_code_periods` and
 `out_of_lock_code_periods` — are multiples of `reference_integration_time`, one primary code
 period of the signal the detector runs on, and whose handover timings — `pull_in_time`,
 `pull_in_out_of_lock_time`, `ranging_confirm_time` and `ranging_pull_in_time` — are durations
 (see [`AbstractLockDetector`](@ref) for why the two differ).
 
 The defaults are sized from measured handover transients (see the type's docstring); for a
-1 ms code period they are an 80 ms warm-up, a 200 ms steady-state dwell, a 600 ms pull-in
-allowance over an 800 ms window, and ranging after 600 ms of clean evidence or a 2 s
+1 ms code period they are an 80 ms warm-up, a 200 ms steady-state allowance, a 600 ms
+pull-in allowance over an 800 ms window, and ranging after 600 ms of clean evidence or a 2 s
 backstop.
 
 Three floors are applied, in the constructor body rather than in the keyword defaults, so
 they hold for every caller rather than only for one that leaves the keyword alone:
 
-  * `pull_in_out_of_lock_time` is floored at the steady-state dwell, so the pull-in stage can
-    never be *stricter* than steady state however either is set — otherwise `pulled_in`
-    latching would *loosen* the detector and a freshly acquired satellite would be held to a
-    tighter dwell than a converged one. A detector whose steady-state dwell already exceeds the
-    pull-in allowance — the carrier one, at 4000 code periods, and the code one on a code of
-    3 ms or more — is therefore effectively unstaged, which is correct: its dwell is already
-    longer than the handover transient it would otherwise have to tolerate;
+  * `pull_in_out_of_lock_time` is floored at the steady-state allowance, so the pull-in
+    stage can never be *stricter* than steady state however either is set — otherwise
+    `pulled_in` latching would *loosen* the detector and a freshly acquired satellite would
+    be held to a tighter allowance than a converged one. A detector whose steady-state
+    allowance already exceeds the pull-in allowance — the carrier one, at 4000 code periods,
+    and the code one on a code of 3 ms or more — is therefore effectively unstaged, which is
+    correct: its allowance is already longer than the handover transient it would otherwise
+    have to tolerate;
   * `ranging_confirm_time` is floored at the confirm run, since ranging can never be ready
     before the handover is declared over;
   * `ranging_pull_in_time` is floored at the warm-up plus that *effective* ranging-confirm
@@ -268,7 +272,7 @@ they hold for every caller rather than only for one that leaves the keyword alon
     `confirm_code_periods` is what raised the evidence bar. On GPS L1C-D it is this floor,
     2.8 s, rather than the 2 s default that sets the backstop.
 """
-function LockDwell(;
+function LockTimer(;
     reference_integration_time,
     warm_up_code_periods = 80,
     confirm_code_periods = 200,
@@ -296,7 +300,7 @@ function LockDwell(;
     # backstop follows the ranging-confirm bar that `confirm_code_periods` may itself have
     # raised, not the raw keyword. They compare a duration in seconds with a count of code
     # periods, so which side binds depends on the signal: on a 10 ms code the 200-code-period
-    # dwells outlast the handover allowances.
+    # allowances outlast the handover ones.
     # The backstop is floored at the earliest the evidence path can fire, which is after the
     # warm-up as well as the clean run.
     warm_up_time_threshold = warm_up_code_periods * T
@@ -304,7 +308,7 @@ function LockDwell(;
     effective_ranging_confirm_time = max(ranging_confirm_time, confirm_time_threshold)
     effective_ranging_pull_in_time =
         max(ranging_pull_in_time, warm_up_time_threshold + effective_ranging_confirm_time)
-    LockDwell(
+    LockTimer(
         0.0s,
         0.0s,
         0.0s,
@@ -323,25 +327,25 @@ end
 
 # The out-of-lock time currently tolerated: generous while pulling in, tighter once the
 # handover transient has latched closed.
-current_out_of_lock_time_threshold(dwell::LockDwell) =
-    dwell.pulled_in ? dwell.out_of_lock_time_threshold :
-    dwell.pull_in_out_of_lock_time_threshold
+current_out_of_lock_time_threshold(timer::LockTimer) =
+    timer.pulled_in ? timer.out_of_lock_time_threshold :
+    timer.pull_in_out_of_lock_time_threshold
 
 current_out_of_lock_time_threshold(lock_detector::AbstractLockDetector) =
-    current_out_of_lock_time_threshold(lock_detector.dwell)
+    current_out_of_lock_time_threshold(lock_detector.timer)
 
 """
-    update(dwell::LockDwell, is_out_of_lock, signal_duration)
+    update(timer::LockTimer, is_out_of_lock, signal_duration)
 
-Advance the dwell by `signal_duration` of signal, crediting `is_out_of_lock` as this chunk's
+Advance the timer by `signal_duration` of signal, crediting `is_out_of_lock` as this chunk's
 verdict from the detector's statistic.
 """
-function update(dwell::LockDwell, is_out_of_lock::Bool, signal_duration)
-    out_of_lock_time = dwell.out_of_lock_time
-    settled_time = dwell.settled_time
+function update(timer::LockTimer, is_out_of_lock::Bool, signal_duration)
+    out_of_lock_time = timer.out_of_lock_time
+    settled_time = timer.settled_time
     # Compared before advancing `elapsed`, so the warm-up covers exactly
     # `warm_up_time_threshold` of signal rather than one chunk less.
-    if dwell.elapsed >= dwell.warm_up_time_threshold
+    if timer.elapsed >= timer.warm_up_time_threshold
         if is_out_of_lock
             # Capped at a small multiple of what the *current stage* tolerates, not of the
             # steady-state threshold: capping at twice the latter would silently truncate the
@@ -350,7 +354,7 @@ function update(dwell::LockDwell, is_out_of_lock::Bool, signal_duration)
             # threshold and so under the new stage's cap as well.
             out_of_lock_time = min(
                 out_of_lock_time + signal_duration,
-                OUT_OF_LOCK_TIME_CAP_FACTOR * current_out_of_lock_time_threshold(dwell),
+                OUT_OF_LOCK_TIME_CAP_FACTOR * current_out_of_lock_time_threshold(timer),
             )
             settled_time = 0.0s
         else
@@ -360,23 +364,23 @@ function update(dwell::LockDwell, is_out_of_lock::Bool, signal_duration)
             # `eps` — enough that the `iszero` test below never fires and the detector never
             # latches out of its pull-in stage.
             out_of_lock_time =
-                dwell.resets_on_lock ? 0.0s :
+                timer.resets_on_lock ? 0.0s :
                 max(zero(out_of_lock_time), out_of_lock_time - signal_duration)
         end
     end
-    elapsed = dwell.elapsed + signal_duration
+    elapsed = timer.elapsed + signal_duration
     # The handover is over once the satellite has demonstrably converged, or — as a backstop
     # for one that never quite settles — once its pull-in window has expired. Both require the
     # out-of-lock clock to be within what steady state will tolerate, so the tighter threshold
     # taking over cannot itself declare the satellite lost.
     pulled_in =
-        dwell.pulled_in || (
-            out_of_lock_time < dwell.out_of_lock_time_threshold && (
-                (iszero(out_of_lock_time) && settled_time >= dwell.confirm_time_threshold) ||
-                elapsed >= dwell.pull_in_time_threshold
+        timer.pulled_in || (
+            out_of_lock_time < timer.out_of_lock_time_threshold && (
+                (iszero(out_of_lock_time) && settled_time >= timer.confirm_time_threshold) ||
+                elapsed >= timer.pull_in_time_threshold
             )
         )
-    # A separate, longer bar than `pulled_in`: the dwell may tighten as soon as the C/N0
+    # A separate, longer bar than `pulled_in`: the allowance may tighten as soon as the C/N0
     # deficit is gone, but a pseudorange is only trustworthy once the code loop has settled.
     # Two conditions, for the same reasons as `pulled_in`'s two — evidence when there is any,
     # and a timer for the satellite that never strings a clean run together. Without the timer
@@ -389,55 +393,56 @@ function update(dwell::LockDwell, is_out_of_lock::Bool, signal_duration)
     #
     # It also demands a *zero* out-of-lock clock, not merely one inside what steady state
     # tolerates: the clock can never exceed `elapsed - warm_up_time_threshold`, so the
-    # tolerance form cannot fail before the timer fires wherever the dwell outlasts the
-    # backstop — the carrier detector's 4000-code-period dwell against its 2 s backstop is
-    # exactly that, and a channel whose indicator never once passed would be
+    # tolerance form cannot fail before the timer fires wherever the allowance outlasts the
+    # backstop — the carrier detector's 4000-code-period allowance against its 2 s backstop
+    # is exactly that, and a channel whose indicator never once passed would be
     # admitted. What the backstop relaxes is the *length* of the clean run, not the
     # requirement that the channel be clean; see the type's docstring.
     ranging_ready =
-        dwell.ranging_ready ||
-        (iszero(out_of_lock_time) && settled_time >= dwell.ranging_confirm_time_threshold) ||
+        timer.ranging_ready ||
+        (iszero(out_of_lock_time) && settled_time >= timer.ranging_confirm_time_threshold) ||
         (
             pulled_in &&
             iszero(out_of_lock_time) &&
-            elapsed >= dwell.ranging_pull_in_time_threshold
+            elapsed >= timer.ranging_pull_in_time_threshold
         )
-    LockDwell(
+    LockTimer(
         elapsed,
         out_of_lock_time,
         settled_time,
         pulled_in,
         ranging_ready,
-        dwell.warm_up_time_threshold,
-        dwell.pull_in_time_threshold,
-        dwell.confirm_time_threshold,
-        dwell.ranging_confirm_time_threshold,
-        dwell.ranging_pull_in_time_threshold,
-        dwell.pull_in_out_of_lock_time_threshold,
-        dwell.out_of_lock_time_threshold,
-        dwell.resets_on_lock,
+        timer.warm_up_time_threshold,
+        timer.pull_in_time_threshold,
+        timer.confirm_time_threshold,
+        timer.ranging_confirm_time_threshold,
+        timer.ranging_pull_in_time_threshold,
+        timer.pull_in_out_of_lock_time_threshold,
+        timer.out_of_lock_time_threshold,
+        timer.resets_on_lock,
     )
 end
 
-is_in_lock(dwell::LockDwell) =
-    dwell.out_of_lock_time < current_out_of_lock_time_threshold(dwell)
+is_in_lock(timer::LockTimer) =
+    timer.out_of_lock_time < current_out_of_lock_time_threshold(timer)
 
 """
     has_pulled_in(lock_detector::AbstractLockDetector)
 
 Whether the detector has left its pull-in stage — the acquisition → tracking handover is over
-and the satellite is being held to steady-state standards (see [`LockDwell`](@ref)).
+and the satellite is being held to steady-state standards (see [`LockTimer`](@ref)).
 
-This is about the *dwell*, not about measurement quality: it fires as soon as the C/N0 deficit
-of the handover transient has cleared, which on a BPSK signal happens well before the code loop
-has settled. Use [`is_ranging_ready`](@ref) to decide whether to range on the satellite.
+This is about the *allowance*, not about measurement quality: it fires as soon as the C/N0
+deficit of the handover transient has cleared, which on a BPSK signal happens well before
+the code loop has settled. Use [`is_ranging_ready`](@ref) to decide whether to range on the
+satellite.
 
 The receiver itself gates nothing on this; it is exposed for introspection and diagnostics —
 "which stage is this channel in?" — while [`is_ranging_ready`](@ref) is what actually gates
 ranging (see `collect_pvt_sat_states!`) and [`is_in_lock`](@ref) what gates tracking.
 """
-has_pulled_in(dwell::LockDwell) = dwell.pulled_in
-has_pulled_in(lock_detector::AbstractLockDetector) = has_pulled_in(lock_detector.dwell)
+has_pulled_in(timer::LockTimer) = timer.pulled_in
+has_pulled_in(lock_detector::AbstractLockDetector) = has_pulled_in(lock_detector.timer)
 
 """
     is_ranging_ready(lock_detector::AbstractLockDetector)
@@ -457,27 +462,28 @@ once has settled, and later disturbances are [`is_in_lock`](@ref)'s business —
 outage is immediately rangeable again on return, as it should be, since the navigation filter
 kept both its NCOs steered throughout.
 
-The timer is what keeps a marginal-but-tracked satellite from being excluded from PVT forever;
-see [`LockDwell`](@ref) for the measurements behind both thresholds, and for what the timer
-concedes in exchange (a few metres of extra code-phase jitter, not a handover bias).
+The timer is what keeps a marginal-but-tracked satellite from being excluded from PVT
+forever; see [`LockTimer`](@ref) for the measurements behind both thresholds, and for what
+the timer concedes in exchange (a few metres of extra code-phase jitter, not a handover
+bias).
 """
-is_ranging_ready(dwell::LockDwell) = dwell.ranging_ready
-is_ranging_ready(lock_detector::AbstractLockDetector) = is_ranging_ready(lock_detector.dwell)
+is_ranging_ready(timer::LockTimer) = timer.ranging_ready
+is_ranging_ready(lock_detector::AbstractLockDetector) = is_ranging_ready(lock_detector.timer)
 
 """
     CodeLockDetector <: AbstractLockDetector
 
 Declares code lock from the estimated carrier-to-noise density ratio. After a warm-up it
-accumulates out-of-lock time whenever the CN0 is below `cn0_threshold` (and pays it back down
-otherwise); lock is lost once the accumulated out-of-lock time reaches the threshold its
-[`LockDwell`](@ref) stage allows — generous while the loops pull the acquisition handover in,
-tighter in steady state. Its evidence counts are counts of `reference_integration_time` and
-its handover timings are durations (see [`AbstractLockDetector`](@ref)); the dwell's keywords
-are accepted here and forwarded to it.
+accumulates out-of-lock time whenever the CN0 is below `cn0_threshold` (and pays it back
+down otherwise); lock is lost once the accumulated out-of-lock time reaches the threshold
+its [`LockTimer`](@ref) stage allows — generous while the loops pull the acquisition
+handover in, tighter in steady state. Its evidence counts are counts of
+`reference_integration_time` and its handover timings are durations (see
+[`AbstractLockDetector`](@ref)); the timer's keywords are accepted here and forwarded to it.
 
 The accumulated time is capped at a small multiple of what the current stage tolerates. Since
-it is paid back at the rate it is spent, an uncapped dwell would make re-declaring lock take as
-long as the outage that preceded it — minutes, for a satellite kept in tracking through a
+it is paid back at the rate it is spent, an uncapped clock would make re-declaring lock take
+as long as the outage that preceded it — minutes, for a satellite kept in tracking through a
 tunnel by the vector-tracking loop. With the cap, one stage threshold of good signal always
 brings a satellite back.
 
@@ -517,7 +523,7 @@ floor from the prompts themselves, that is the better behaved statistic for the 
     noise, reporting a median of ~24 dB-Hz on pure noise, so a 30 dB-Hz threshold is
     cleared by noise on ~10 % of records. The noise reference's per-record terms average to
     about zero there — `-Inf dB-Hz` on about half the realizations and single digits on the
-    rest — so the out-of-lock dwell is spent monotonically: a satellite that dies drops
+    rest — so the out-of-lock allowance is spent monotonically: a satellite that dies drops
     after exactly `out_of_lock_time_threshold`, rather than later, paying time back on the
     noise realizations that cleared the threshold;
   - it reads the true CN0 rather than a biased one, because the floor is measured instead of
@@ -548,7 +554,7 @@ struct CodeLockDetector <: AbstractLockDetector
     cn0_threshold::typeof(1.0dBHz)
     reference_integration_time::typeof(1.0s)
     coherence_limit::typeof(1.0s)
-    dwell::LockDwell
+    timer::LockTimer
 end
 
 function CodeLockDetector(;
@@ -557,7 +563,7 @@ function CodeLockDetector(;
     # see GNSSSignals' `get_code_period` and the `ReceiverSatState` constructors.
     reference_integration_time = 1ms,
     coherence_limit = Inf * s,
-    dwell_kwargs...,
+    timer_kwargs...,
 )
     CodeLockDetector(
         cn0_threshold,
@@ -565,7 +571,7 @@ function CodeLockDetector(;
         # every stored duration is in seconds.
         code_period_reference(reference_integration_time),
         coherence_limit,
-        LockDwell(; reference_integration_time, dwell_kwargs...),
+        LockTimer(; reference_integration_time, timer_kwargs...),
     )
 end
 
@@ -584,9 +590,9 @@ end
 # Reject a code-period count that cannot describe a timing before it is silently scaled into
 # one: a negative count scales into a negative threshold, and `out_of_lock_time < threshold`
 # would then be false from the first update, so the channel would be dead on arrival rather
-# than loudly misconfigured. The dwells have to be *strictly* positive for the same reason —
-# `is_in_lock` tests `<`, so a zero threshold is never satisfied. A warm-up may legitimately
-# be zero. `NaN` fails both comparisons, so it is caught here too.
+# than loudly misconfigured. The allowances have to be *strictly* positive for the same
+# reason — `is_in_lock` tests `<`, so a zero threshold is never satisfied. A warm-up may
+# legitimately be zero. `NaN` fails both comparisons, so it is caught here too.
 function check_code_periods(name::Symbol, value; positive::Bool = false)
     isfinite(value) && (positive ? value > 0 : value >= 0) || throw(
         ArgumentError(
@@ -632,19 +638,19 @@ function is_below_cn0_threshold(lock_detector::CodeLockDetector, cn0, integratio
 end
 
 # How far above the current stage's threshold the accumulated out-of-lock time may run. The
-# dwell is paid back one-for-one, so without a cap the time to *re*-declare lock is the full
+# clock is paid back one-for-one, so without a cap the time to *re*-declare lock is the full
 # length of the outage that came before it: a satellite obscured for a minute would need a
-# minute of clean signal to come back. That contradicts what the dwell is for — riding out
-# brief fades — and it is what a vector-tracking member, which is kept in tracking through
-# an outage instead of being dropped and reacquired (`remove_lost_satellites`), actually
-# lives through. Capping at a small multiple of the threshold keeps the "consistently weak"
-# verdict (the detector still sits well past the threshold) while bounding the recovery at
-# `(cap - 1) · out_of_lock_time_threshold` of good signal.
+# minute of clean signal to come back. That contradicts what the allowance is for — riding
+# out brief fades — and it is what a vector-tracking member, which is kept in tracking
+# through an outage instead of being dropped and reacquired (`remove_lost_satellites`),
+# actually lives through. Capping at a small multiple of the threshold keeps the
+# "consistently weak" verdict (the detector still sits well past the threshold) while
+# bounding the recovery at `(cap - 1) · out_of_lock_time_threshold` of good signal.
 const OUT_OF_LOCK_TIME_CAP_FACTOR = 2
 
 function update(lock_detector::CodeLockDetector, cn0, integration_time, signal_duration)
-    @set lock_detector.dwell = update(
-        lock_detector.dwell,
+    @set lock_detector.timer = update(
+        lock_detector.timer,
         is_below_cn0_threshold(lock_detector, cn0, integration_time),
         signal_duration,
     )
@@ -654,9 +660,9 @@ end
     is_in_lock(lock_detector::AbstractLockDetector)
 
 Return `true` while the detector's accumulated out-of-lock time is below the threshold its
-current stage allows (see [`LockDwell`](@ref)).
+current stage allows (see [`LockTimer`](@ref)).
 """
-is_in_lock(lock_detector::AbstractLockDetector) = is_in_lock(lock_detector.dwell)
+is_in_lock(lock_detector::AbstractLockDetector) = is_in_lock(lock_detector.timer)
 
 """
     set_out_of_lock(lock_detector::AbstractLockDetector)
@@ -672,10 +678,10 @@ tolerates three times that.
 next chunk and reacquired with a fresh detector, so demoting the flag buys nothing and would
 muddy its meaning.
 """
-set_out_of_lock(dwell::LockDwell) =
-    @set dwell.out_of_lock_time = current_out_of_lock_time_threshold(dwell)
+set_out_of_lock(timer::LockTimer) =
+    @set timer.out_of_lock_time = current_out_of_lock_time_threshold(timer)
 set_out_of_lock(lock_detector::AbstractLockDetector) =
-    @set lock_detector.dwell = set_out_of_lock(lock_detector.dwell)
+    @set lock_detector.timer = set_out_of_lock(lock_detector.timer)
 """
     CarrierLockDetector <: AbstractLockDetector
 
@@ -688,41 +694,41 @@ residual PLL's lock. TrackingLoops' `is_phase_locked` documents both. The receiv
 recomputes nothing from the prompts, so its carrier lock and the loop's own staging answer
 the same question.
 
-Its [`LockDwell`](@ref) clears outright on any favourable chunk (`resets_on_lock`), so
+Its [`LockTimer`](@ref) clears outright on any favourable chunk (`resets_on_lock`), so
 declaring loss needs a *consecutive* run of failures. The default
 `out_of_lock_code_periods` of 4000 is 4 s on GPS L1 C/A, close to Ward's
 `L0 = 240 × 20 ms = 4.8 s`. Because `pull_in_out_of_lock_time` is floored at that, both
-stages are equal and the carrier detector is deliberately unstaged: its dwell already asks
-for a consecutive run of failures far longer than any handover transient.
+stages are equal and the carrier detector is deliberately unstaged: its allowance already
+asks for a consecutive run of failures far longer than any handover transient.
 
 The indicator is *not* a noise detector: on noise alone its signal-power estimate is near
 zero, the ratio is heavy-tailed, and a noise-only channel reads phase-locked on a few
 percent of chunks, enough that under `resets_on_lock` this detector alone would never
 declare it lost. It does not have to: the [`CodeLockDetector`](@ref)'s C/N₀ test drops a
-noise-only channel, or one whose carrier loop ran away, within its 200-code-period dwell,
-and this detector is left to judge the phase of a satellite whose power is there.
+noise-only channel, or one whose carrier loop ran away, within its 200-code-period
+allowance, and this detector is left to judge the phase of a satellite whose power is there.
 
 TrackingLoops reports a satellite as not phase-locked until its indicator's averages span
 their time constant (100 ms on GPS L1 C/A and Galileo E1B, 250 ms on GPS L1C-D), again for
 as long after a release from the vector loop, and for good once a dead correlator has made
-the indicator non-finite. The warm-up and the 4 s dwell absorb the first; the dwell drops
-the last.
+the indicator non-finite. The warm-up and the 4 s allowance absorb the first; the timer
+drops the last.
 """
 struct CarrierLockDetector <: AbstractLockDetector
-    dwell::LockDwell
+    timer::LockTimer
 end
 
 function CarrierLockDetector(;
     reference_integration_time = 1ms,
     out_of_lock_code_periods = 4000,
-    dwell_kwargs...,
+    timer_kwargs...,
 )
     CarrierLockDetector(
-        LockDwell(;
+        LockTimer(;
             reference_integration_time,
             out_of_lock_code_periods,
             resets_on_lock = true,
-            dwell_kwargs...,
+            timer_kwargs...,
         ),
     )
 end
@@ -731,7 +737,7 @@ end
     update(lock_detector::CarrierLockDetector, phase_locked, signal_duration)
 
 Judge one processing chunk on TrackingLoops' `is_phase_locked` of the satellite's loop state
-after it, and advance the dwell by `signal_duration`.
+after it, and advance the timer by `signal_duration`.
 """
 update(lock_detector::CarrierLockDetector, phase_locked::Bool, signal_duration) =
-    CarrierLockDetector(update(lock_detector.dwell, !phase_locked, signal_duration))
+    CarrierLockDetector(update(lock_detector.timer, !phase_locked, signal_duration))

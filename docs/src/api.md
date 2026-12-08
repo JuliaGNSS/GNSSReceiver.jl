@@ -56,7 +56,7 @@ SatelliteDataOfInterest
 
 ```@docs
 AbstractLockDetector
-LockDwell
+LockTimer
 CodeLockDetector
 CarrierLockDetector
 is_in_lock
