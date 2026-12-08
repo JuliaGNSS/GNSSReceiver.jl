@@ -5,7 +5,7 @@ struct GUIData{S<:SatelliteDataOfInterest}
     pvt::PVTSolution
     runtime::typeof(1.0s)
     # Whether this data carries a *new* PVT solution.
-    pvt_fresh::Bool
+    new_pvt_available::Bool
     # TrackingLoops' `VectorTrackingStatus`; `nothing` when vector tracking is disabled.
     vector_tracking_status::Union{Nothing,VectorTrackingStatus}
 end
@@ -15,9 +15,9 @@ GUIData(
     sat_data::Dictionary{Tuple{Symbol,Int},S},
     pvt,
     runtime,
-    pvt_fresh,
+    new_pvt_available,
 ) where {S<:SatelliteDataOfInterest} =
-    GUIData{S}(sat_data, pvt, runtime, pvt_fresh, nothing)
+    GUIData{S}(sat_data, pvt, runtime, new_pvt_available, nothing)
 
 # Satellite labels follow the RINEX-3 convention: the satellite is identified by
 # its satellite-system letter + zero-padded PRN (`G30`, `E24`, `R05`, `C21` — the same code
@@ -311,9 +311,9 @@ function get_gui_data_channel(
                 consume_channel(data_channel) do data
                     if (data.runtime - last_gui_output[]) > push_gui_data_roughly_every ||
                        first[]
-                        # Fresh iff there is a fix whose epoch advanced since the last emission
-                        # (a re-emitted stale solution keeps the same `pvt.time`).
-                        pvt_fresh =
+                        # New iff there is a fix whose epoch advanced since the last
+                        # emission (a re-emitted stale solution keeps the same `pvt.time`).
+                        new_pvt_available =
                             !isnothing(data.pvt.time) && data.pvt.time != last_pvt_time[]
                         last_pvt_time[] = data.pvt.time
                         push!(
@@ -322,7 +322,7 @@ function get_gui_data_channel(
                                 data.sat_data,
                                 data.pvt,
                                 data.runtime,
-                                pvt_fresh,
+                                new_pvt_available,
                                 data.vector_tracking_status,
                             ),
                         )
