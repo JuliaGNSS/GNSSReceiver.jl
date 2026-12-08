@@ -39,7 +39,7 @@ on this satellite right now?" — `collect_pvt_sat_states!` requires both, and a
 colours or filters on readiness wants both too. See
 [`is_ranging_ready`](@ref GNSSReceiver.is_ranging_ready),
 [`is_in_lock`](@ref GNSSReceiver.is_in_lock) and
-[`LockDwell`](@ref GNSSReceiver.LockDwell).
+[`LockTimer`](@ref GNSSReceiver.LockTimer).
 """
 struct SatelliteDataOfInterest{P<:Union{<:Complex,<:AbstractVector{<:Complex}}}
     cn0::typeof(1.0dBHz)

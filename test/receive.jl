@@ -205,7 +205,7 @@ end
 # PVT solve is ignoring for no visible reason.
 @testset "Emitted satellite data reports the ranging stage" begin
     # Detectors driven through `update`, never by writing fields, so this stays independent
-    # of the dwell's layout and of how ranging readiness is decided.
+    # of the timer's layout and of how ranging readiness is decided.
     function ready_code_detector()
         detector = GNSSReceiver.CodeLockDetector(;
             cn0_threshold = 30.0u"dBHz",

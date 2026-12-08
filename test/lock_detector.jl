@@ -2,97 +2,97 @@
 # to, so a record of this length is credited exactly `cn0_threshold` (no relaxation).
 const REFERENCE_T = 1u"ms"
 
-# Absolute timings (80 ms warm-up, a single 200 ms dwell) in place of the detectors'
+# Absolute timings (80 ms warm-up, a single 200 ms allowance) in place of the detectors'
 # evidence counts in code periods, reproduced by passing the equivalent code-period counts —
 # so a test can assert that they fail where the code-period counts hold.
 absolute_code_kwargs(code_period) = (
     warm_up_code_periods = round(Int, ustrip(u"s", 80u"ms") / ustrip(u"s", code_period)),
     out_of_lock_code_periods = round(Int, ustrip(u"s", 200u"ms") / ustrip(u"s", code_period)),
-    # A single unstaged dwell: no pull-in credit at all.
+    # A single unstaged allowance: no pull-in credit at all.
     pull_in_time = 0u"ms",
     confirm_code_periods = 0,
     pull_in_out_of_lock_time = 200u"ms",
 )
 
 # ---------------------------------------------------------------------------------------
-# LockDwell — the staging shared by both detectors
+# LockTimer — the staging shared by both detectors
 # ---------------------------------------------------------------------------------------
 
-@testset "LockDwell accumulates nothing during the warm-up" begin
-    dwell = GNSSReceiver.LockDwell(;
+@testset "LockTimer accumulates nothing during the warm-up" begin
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 80,
     )
     for _ = 1:20
-        dwell = GNSSReceiver.update(dwell, true, 4u"ms")
+        timer = GNSSReceiver.update(timer, true, 4u"ms")
     end
     # Exactly 80 ms of signal has passed, all of it warm-up.
-    @test dwell.elapsed ≈ 80u"ms"
-    @test dwell.out_of_lock_time == 0u"s"
-    @test GNSSReceiver.is_in_lock(dwell)
+    @test timer.elapsed ≈ 80u"ms"
+    @test timer.out_of_lock_time == 0u"s"
+    @test GNSSReceiver.is_in_lock(timer)
 
     # The very next chunk is past the warm-up and does count.
-    dwell = GNSSReceiver.update(dwell, true, 4u"ms")
-    @test dwell.out_of_lock_time ≈ 4u"ms"
+    timer = GNSSReceiver.update(timer, true, 4u"ms")
+    @test timer.out_of_lock_time ≈ 4u"ms"
 end
 
-@testset "LockDwell tolerates more while pulling in than in steady state" begin
-    dwell = GNSSReceiver.LockDwell(;
+@testset "LockTimer tolerates more while pulling in than in steady state" begin
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         out_of_lock_code_periods = 200,
         pull_in_out_of_lock_time = 600u"ms",
         pull_in_time = 800u"ms",
     )
-    @test !dwell.pulled_in
+    @test !timer.pulled_in
     # 400 ms of continuous out-of-lock evidence — twice the steady-state threshold — is
     # still tolerated, because the handover has not finished.
     for _ = 1:100
-        dwell = GNSSReceiver.update(dwell, true, 4u"ms")
+        timer = GNSSReceiver.update(timer, true, 4u"ms")
     end
-    @test dwell.out_of_lock_time ≈ 400u"ms"
-    @test !dwell.pulled_in
-    @test GNSSReceiver.is_in_lock(dwell)
-    @test GNSSReceiver.current_out_of_lock_time_threshold(dwell) ≈ 600u"ms"
+    @test timer.out_of_lock_time ≈ 400u"ms"
+    @test !timer.pulled_in
+    @test GNSSReceiver.is_in_lock(timer)
+    @test GNSSReceiver.current_out_of_lock_time_threshold(timer) ≈ 600u"ms"
 
     # Past the pull-in threshold it is lost: 600 ms accumulated.
     for _ = 1:50
-        dwell = GNSSReceiver.update(dwell, true, 4u"ms")
+        timer = GNSSReceiver.update(timer, true, 4u"ms")
     end
-    @test dwell.out_of_lock_time >= 600u"ms"
-    @test !GNSSReceiver.is_in_lock(dwell)
+    @test timer.out_of_lock_time >= 600u"ms"
+    @test !GNSSReceiver.is_in_lock(timer)
 end
 
-@testset "LockDwell's pull-in stage can never be stricter than steady state" begin
+@testset "LockTimer's pull-in stage can never be stricter than steady state" begin
     # The floor is applied in the constructor body, not in the keyword default, so it binds
     # for a caller that passes the keyword too. Otherwise `pulled_in` latching would *loosen*
-    # the detector: a freshly acquired satellite would be held to the tighter dwell of the two
-    # and a converged one to the looser, which is the staging inverted.
-    inverted = GNSSReceiver.LockDwell(;
+    # the detector: a freshly acquired satellite would be held to the tighter allowance of
+    # the two and a converged one to the looser, which is the staging inverted.
+    inverted = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         out_of_lock_code_periods = 200,
         pull_in_out_of_lock_time = 50u"ms",
     )
     @test inverted.pull_in_out_of_lock_time_threshold ≈ 200u"ms"
     @test GNSSReceiver.current_out_of_lock_time_threshold(inverted) ≈ 200u"ms"
-    # A pull-in allowance above the steady-state dwell is of course kept as given.
-    staged = GNSSReceiver.LockDwell(;
+    # A pull-in allowance above the steady-state allowance is of course kept as given.
+    staged = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         out_of_lock_code_periods = 200,
         pull_in_out_of_lock_time = 600u"ms",
     )
     @test staged.pull_in_out_of_lock_time_threshold ≈ 600u"ms"
-    # And the default floor still holds against a steady-state dwell longer than it — the
-    # carrier detector's own 4000 code periods, which leaves it deliberately unstaged.
-    unstaged = GNSSReceiver.LockDwell(;
+    # And the default floor still holds against a steady-state allowance longer than it —
+    # the carrier detector's own 4000 code periods, which leaves it deliberately unstaged.
+    unstaged = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         out_of_lock_code_periods = 4000,
     )
     @test unstaged.pull_in_out_of_lock_time_threshold ≈ 4000u"ms"
 end
 
-@testset "LockDwell latches steady state on sustained good evidence" begin
-    dwell = GNSSReceiver.LockDwell(;
+@testset "LockTimer latches steady state on sustained good evidence" begin
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         confirm_code_periods = 200,
@@ -100,27 +100,27 @@ end
     )
     # 196 ms of clean evidence is not yet a confirmation.
     for _ = 1:49
-        dwell = GNSSReceiver.update(dwell, false, 4u"ms")
+        timer = GNSSReceiver.update(timer, false, 4u"ms")
     end
-    @test !dwell.pulled_in
-    @test dwell.settled_time ≈ 196u"ms"
+    @test !timer.pulled_in
+    @test timer.settled_time ≈ 196u"ms"
 
     # 200 ms is, and it latches well before `pull_in_time_threshold` (800 ms) expires.
-    dwell = GNSSReceiver.update(dwell, false, 4u"ms")
-    @test dwell.pulled_in
-    @test dwell.elapsed ≈ 200u"ms"
-    @test GNSSReceiver.current_out_of_lock_time_threshold(dwell) ≈ 200u"ms"
+    timer = GNSSReceiver.update(timer, false, 4u"ms")
+    @test timer.pulled_in
+    @test timer.elapsed ≈ 200u"ms"
+    @test GNSSReceiver.current_out_of_lock_time_threshold(timer) ≈ 200u"ms"
 
     # And it never goes back: a later bad patch keeps the tighter steady threshold, which
     # is what makes a fade after a successful handover detected on the steady timescale.
     for _ = 1:10
-        dwell = GNSSReceiver.update(dwell, true, 4u"ms")
+        timer = GNSSReceiver.update(timer, true, 4u"ms")
     end
-    @test dwell.pulled_in
-    @test dwell.settled_time == 0u"s"
+    @test timer.pulled_in
+    @test timer.settled_time == 0u"s"
 end
 
-@testset "Ranging readiness is a separate, later latch than the dwell stage" begin
+@testset "Ranging readiness is a separate, later latch than the pull-in one" begin
     # The two questions have different natural timescales and one threshold cannot serve
     # both. `pulled_in` may fire as soon as the C/N0 deficit clears, so a fade is caught on
     # the steady-state timescale; ranging must wait for the CODE LOOP, which is far slower.
@@ -128,24 +128,24 @@ end
     # almost at once while its DLL (`1/B_n` = 1 s) is still walking the handover error in:
     # measured residual code phase after 200 ms of clean evidence is 0.16-0.20 chip (47-59 m
     # of pseudorange error) at 34 to 38 dBHz, versus 0.02-0.11 chip (6-32 m) after 600 ms.
-    dwell = GNSSReceiver.LockDwell(;
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = get_code_period(GPSL1CA()),
     )
-    @test dwell.ranging_confirm_time_threshold > dwell.confirm_time_threshold
-    @test dwell.ranging_confirm_time_threshold >= 0.5u"s"   # ≥ half a DLL time constant
+    @test timer.ranging_confirm_time_threshold > timer.confirm_time_threshold
+    @test timer.ranging_confirm_time_threshold >= 0.5u"s"   # ≥ half a DLL time constant
     # Still free against `receive`'s own 2 s `time_in_lock_before_calculating_pvt` gate on
     # GPS L1 C/A, so being conservative costs no time to first fix.
-    @test dwell.warm_up_time_threshold + dwell.ranging_confirm_time_threshold < 2u"s"
+    @test timer.warm_up_time_threshold + timer.ranging_confirm_time_threshold < 2u"s"
     # Ranging can never be ready before the handover is declared over, however it is configured.
-    floored = GNSSReceiver.LockDwell(;
+    floored = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         confirm_code_periods = 500,
         ranging_confirm_time = 100u"ms",
     )
     @test floored.ranging_confirm_time_threshold >= floored.confirm_time_threshold
 
-    # Driven end to end: the dwell tightens first, ranging follows later.
-    d = GNSSReceiver.LockDwell(;
+    # Driven end to end: the allowance tightens first, ranging follows later.
+    d = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         confirm_code_periods = 200,
@@ -154,7 +154,7 @@ end
     for _ = 1:50
         d = GNSSReceiver.update(d, false, 4u"ms")
     end
-    @test GNSSReceiver.has_pulled_in(d)          # dwell tightened at 200 code periods
+    @test GNSSReceiver.has_pulled_in(d)          # allowance tightened at 200 code periods
     @test !GNSSReceiver.is_ranging_ready(d)      # but not yet trustworthy to range on
     for _ = 1:100
         d = GNSSReceiver.update(d, false, 4u"ms")
@@ -190,30 +190,30 @@ end
     # obvious alternative of accumulating the evidence cumulatively with payback (zero net drift,
     # so a paying accumulator never reaches the bar either).
     for period in (2, 4, 10, 20, 50, 150)
-        dwell = GNSSReceiver.LockDwell(; reference_integration_time = REFERENCE_T)
+        timer = GNSSReceiver.LockTimer(; reference_integration_time = REFERENCE_T)
         for i = 1:1000                       # 4 s of signal
-            dwell = GNSSReceiver.update(dwell, mod(i, period) == 0, 4u"ms")
+            timer = GNSSReceiver.update(timer, mod(i, period) == 0, 4u"ms")
         end
-        @test GNSSReceiver.is_in_lock(dwell)         # tracked throughout
-        @test GNSSReceiver.has_pulled_in(dwell)      # and pulled in, via its own timer
-        @test dwell.settled_time < dwell.ranging_confirm_time_threshold  # never a clean run
-        @test GNSSReceiver.is_ranging_ready(dwell)   # yet admitted to ranging, by the backstop
+        @test GNSSReceiver.is_in_lock(timer)         # tracked throughout
+        @test GNSSReceiver.has_pulled_in(timer)      # and pulled in, via its own timer
+        @test timer.settled_time < timer.ranging_confirm_time_threshold  # never a clean run
+        @test GNSSReceiver.is_ranging_ready(timer)   # yet admitted to ranging, by the backstop
     end
 
     # It latches on the timer, at the timer — not earlier, not on the evidence path.
-    dwell = GNSSReceiver.LockDwell(;
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         ranging_pull_in_time = 2000u"ms",
     )
     for i = 1:500
-        dwell = GNSSReceiver.update(dwell, isodd(i), 4u"ms")
-        @test GNSSReceiver.is_ranging_ready(dwell) == (dwell.elapsed >= 2000u"ms")
+        timer = GNSSReceiver.update(timer, isodd(i), 4u"ms")
+        @test GNSSReceiver.is_ranging_ready(timer) == (timer.elapsed >= 2000u"ms")
     end
 
     # A healthy satellite still latches on the evidence, well before the timer: the documented
     # GPS L1 C/A behaviour (80 code periods of warm-up plus 600 of clean evidence) is unchanged.
-    healthy = GNSSReceiver.LockDwell(;
+    healthy = GNSSReceiver.LockTimer(;
         reference_integration_time = get_code_period(GPSL1CA()),
     )
     ready_at = nothing
@@ -234,10 +234,11 @@ end
     @test healthy.ranging_pull_in_time_threshold ≈ 2 * 1u"s"
 
     # The backstop is guarded on a *zero* out-of-lock clock: what it relaxes is the length of
-    # the clean run, not the requirement that the channel be clean. A dwell with anything left
-    # on the clock is not admitted however long it has run; it is admitted once the debt is
-    # paid off in full — being merely inside what steady state tolerates is not enough.
-    guarded = GNSSReceiver.LockDwell(;
+    # the clean run, not the requirement that the channel be clean. A timer with anything
+    # left on the clock is not admitted however long it has run; it is admitted once the
+    # debt is paid off in full — being merely inside what steady state tolerates is not
+    # enough.
+    guarded = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         out_of_lock_code_periods = 200,
@@ -270,24 +271,24 @@ end
 
     # The guard has to be *reachable*, which is what makes it a health test rather than
     # decoration. A tolerance guard is not: the clock can never exceed
-    # `elapsed - warm_up_time_threshold`, so wherever the dwell outlasts the backstop it
+    # `elapsed - warm_up_time_threshold`, so wherever the allowance outlasts the backstop it
     # cannot fail before the timer fires. That is the carrier detector's own configuration —
-    # a 4000-code-period dwell, 4 s here, against a 2 s backstop — and a channel whose
+    # a 4000-code-period allowance, 4 s here, against a 2 s backstop — and a channel whose
     # phase-lock indicator never once passes must not be admitted to ranging there.
     never_passing = GNSSReceiver.CarrierLockDetector(;
         reference_integration_time = REFERENCE_T,
     )
-    @test never_passing.dwell.out_of_lock_time_threshold >
-          never_passing.dwell.ranging_pull_in_time_threshold
-    for _ = 1:1200                          # 4.8 s: well past both the backstop and the dwell
+    @test never_passing.timer.out_of_lock_time_threshold >
+          never_passing.timer.ranging_pull_in_time_threshold
+    for _ = 1:1200                          # 4.8 s: past both the backstop and the allowance
         # The carrier loop never reports phase lock.
         never_passing = GNSSReceiver.update(never_passing, false, 4u"ms")
         @test !GNSSReceiver.is_ranging_ready(never_passing)
     end
-    @test !GNSSReceiver.is_in_lock(never_passing)   # dropped by the dwell, as it should be
+    @test !GNSSReceiver.is_in_lock(never_passing)   # dropped by the timer, as it should be
 
     # Sustained failure is never admitted: pure out-of-lock evidence loses lock and stays out.
-    failing = GNSSReceiver.LockDwell(;
+    failing = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
     )
@@ -303,7 +304,7 @@ end
     # Both confirm counts are 100 code periods against runs that never get past one chunk, so
     # neither evidence path can fire: `pulled_in` can only be promoted by its timer at 800 code
     # periods, and ranging only by its backstop, which the flooring leaves at 100.
-    perverse = GNSSReceiver.LockDwell(;
+    perverse = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         confirm_code_periods = 100,
@@ -324,7 +325,7 @@ end
 
     # And floored at `ranging_confirm_time`: a backstop expiring before the evidence path
     # could fire would replace the criterion rather than back it up.
-    floored_backstop = GNSSReceiver.LockDwell(;
+    floored_backstop = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         ranging_confirm_time = 600u"ms",
         ranging_pull_in_time = 100u"ms",
@@ -335,7 +336,7 @@ end
     # Floored against the *effective* evidence bar, not the raw keyword: `confirm_code_periods`
     # can be what raised it, and a backstop ordered only against the raw value would then
     # expire before the evidence path could possibly fire — the very case the floor exists for.
-    transitively_floored = GNSSReceiver.LockDwell(;
+    transitively_floored = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         confirm_code_periods = 500,
         ranging_confirm_time = 100u"ms",
@@ -348,17 +349,17 @@ end
     # And floored past the warm-up too, since the evidence path cannot fire before that is over:
     # with the 80-code-period warm-up and the 200-code-period confirm run, GPS L1C-D's evidence
     # path fires at 2.8 s at the earliest, so its 2 s default backstop is lifted to that.
-    l1c_dwell = GNSSReceiver.LockDwell(;
+    l1c_timer = GNSSReceiver.LockTimer(;
         reference_integration_time = get_code_period(GPSL1C_D()),
     )
-    @test l1c_dwell.ranging_pull_in_time_threshold ≈ 2.8u"s"
-    @test l1c_dwell.ranging_pull_in_time_threshold ≈
-          l1c_dwell.warm_up_time_threshold + l1c_dwell.ranging_confirm_time_threshold
+    @test l1c_timer.ranging_pull_in_time_threshold ≈ 2.8u"s"
+    @test l1c_timer.ranging_pull_in_time_threshold ≈
+          l1c_timer.warm_up_time_threshold + l1c_timer.ranging_confirm_time_threshold
 
-    # The backstop must not touch the dwell: a fade after a successful handover is still noticed
-    # on the steady-state timescale (200 code periods), which is the whole reason the two latches
-    # are separate in the first place.
-    faded = GNSSReceiver.LockDwell(;
+    # The backstop must not touch the allowance: a fade after a successful handover is still
+    # noticed on the steady-state timescale (200 code periods), which is the whole reason
+    # the two latches are separate in the first place.
+    faded = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
     )
@@ -375,14 +376,14 @@ end
     @test GNSSReceiver.is_ranging_ready(faded)   # still monotone through the fade
 end
 
-@testset "LockDwell rejects a configuration that would silently kill the channel" begin
+@testset "LockTimer rejects a configuration that would silently kill the channel" begin
     # These counts are multiplied by the code period into thresholds, so a bad one is not
     # rejected anywhere downstream — it just scales into a threshold that is never met. A
-    # negative dwell makes `out_of_lock_time < threshold` false from the first update, i.e. a
-    # channel that is out of lock before it has seen any evidence, and a zero one does the same
-    # because `is_in_lock` tests `<`. Fail loudly at construction instead.
-    ok(; kwargs...) = GNSSReceiver.LockDwell(; reference_integration_time = REFERENCE_T, kwargs...)
-    @test ok() isa GNSSReceiver.LockDwell
+    # negative allowance makes `out_of_lock_time < threshold` false from the first update,
+    # i.e. a channel that is out of lock before it has seen any evidence, and a zero one
+    # does the same because `is_in_lock` tests `<`. Fail loudly at construction instead.
+    ok(; kwargs...) = GNSSReceiver.LockTimer(; reference_integration_time = REFERENCE_T, kwargs...)
+    @test ok() isa GNSSReceiver.LockTimer
     # The evidence counts are code periods, the handover timings durations; both are checked
     # alike, each in its own unit.
     for (zero_allowed, unit) in (
@@ -392,50 +393,50 @@ end
         (:ranging_confirm_time, u"ms"),
         (:ranging_pull_in_time, u"ms"),
     )
-        @test ok(; (zero_allowed => 0 * unit,)...) isa GNSSReceiver.LockDwell
+        @test ok(; (zero_allowed => 0 * unit,)...) isa GNSSReceiver.LockTimer
         @test_throws ArgumentError ok(; (zero_allowed => -1 * unit,)...)
         @test_throws ArgumentError ok(; (zero_allowed => NaN * unit,)...)
     end
-    # The two dwells additionally have to be strictly positive.
-    for (dwell_kwarg, unit) in
+    # The two allowances additionally have to be strictly positive.
+    for (timer_kwarg, unit) in
         ((:out_of_lock_code_periods, 1), (:pull_in_out_of_lock_time, u"ms"))
-        @test_throws ArgumentError ok(; (dwell_kwarg => 0 * unit,)...)
-        @test_throws ArgumentError ok(; (dwell_kwarg => -200 * unit,)...)
-        @test_throws ArgumentError ok(; (dwell_kwarg => Inf * unit,)...)
+        @test_throws ArgumentError ok(; (timer_kwarg => 0 * unit,)...)
+        @test_throws ArgumentError ok(; (timer_kwarg => -200 * unit,)...)
+        @test_throws ArgumentError ok(; (timer_kwarg => Inf * unit,)...)
     end
     # A handover timing is a duration: a bare number is not one.
     @test_throws Exception ok(; pull_in_time = 800)
     # `reference_integration_time` is one primary code period, so it has to be a positive
     # duration; zero would collapse every threshold to zero at once.
-    @test_throws ArgumentError GNSSReceiver.LockDwell(; reference_integration_time = 0u"ms")
-    @test_throws ArgumentError GNSSReceiver.LockDwell(; reference_integration_time = -1u"ms")
-    @test_throws ArgumentError GNSSReceiver.LockDwell(; reference_integration_time = Inf * u"s")
+    @test_throws ArgumentError GNSSReceiver.LockTimer(; reference_integration_time = 0u"ms")
+    @test_throws ArgumentError GNSSReceiver.LockTimer(; reference_integration_time = -1u"ms")
+    @test_throws ArgumentError GNSSReceiver.LockTimer(; reference_integration_time = Inf * u"s")
 end
 
-@testset "LockDwell needs an uninterrupted run to confirm" begin
+@testset "LockTimer needs an uninterrupted run to confirm" begin
     # A satellite that only intermittently looks good must NOT be promoted to steady state
     # early — that is the regime a struggling pull-in is in, and it needs the credit.
-    dwell = GNSSReceiver.LockDwell(;
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         confirm_code_periods = 200,
         pull_in_time = 800u"ms",
     )
     for i = 1:150
-        dwell = GNSSReceiver.update(dwell, isodd(i), 4u"ms")
+        timer = GNSSReceiver.update(timer, isodd(i), 4u"ms")
         # Every other chunk is favourable, so the run never gets past a single chunk.
-        @test dwell.settled_time <= 4.001u"ms"
+        @test timer.settled_time <= 4.001u"ms"
     end
     # 600 ms of alternating evidence never accumulated a 200 ms clean run.
-    @test dwell.elapsed ≈ 600u"ms"
-    @test !dwell.pulled_in
+    @test timer.elapsed ≈ 600u"ms"
+    @test !timer.pulled_in
 end
 
-@testset "LockDwell never declares loss at the stage transition" begin
+@testset "LockTimer never declares loss at the stage transition" begin
     # Accumulate more than the steady-state threshold during pull-in, then let the pull-in
     # timer expire. If the tighter threshold simply took over, the satellite would be
     # declared lost on the spot; the latch must wait until the clock is back under it.
-    dwell = GNSSReceiver.LockDwell(;
+    timer = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         out_of_lock_code_periods = 200,
@@ -446,30 +447,30 @@ end
         pull_in_time = 300u"ms",
     )
     for _ = 1:75
-        dwell = GNSSReceiver.update(dwell, true, 4u"ms")
+        timer = GNSSReceiver.update(timer, true, 4u"ms")
     end
-    @test dwell.out_of_lock_time ≈ 300u"ms"   # over the steady threshold
-    @test dwell.elapsed >= dwell.pull_in_time_threshold
-    @test !dwell.pulled_in                     # so it has NOT been promoted
-    @test GNSSReceiver.is_in_lock(dwell)       # and is still held
+    @test timer.out_of_lock_time ≈ 300u"ms"   # over the steady threshold
+    @test timer.elapsed >= timer.pull_in_time_threshold
+    @test !timer.pulled_in                     # so it has NOT been promoted
+    @test GNSSReceiver.is_in_lock(timer)       # and is still held
 
     # Paying the clock back down below the steady threshold promotes it, and it stays
     # locked throughout — no discontinuity.
     for _ = 1:30
-        dwell = GNSSReceiver.update(dwell, false, 4u"ms")
-        @test GNSSReceiver.is_in_lock(dwell)
+        timer = GNSSReceiver.update(timer, false, 4u"ms")
+        @test GNSSReceiver.is_in_lock(timer)
     end
-    @test dwell.pulled_in
-    @test dwell.out_of_lock_time < 200u"ms"
+    @test timer.pulled_in
+    @test timer.out_of_lock_time < 200u"ms"
 end
 
-@testset "LockDwell credits good evidence by payback or by reset" begin
-    paying = GNSSReceiver.LockDwell(;
+@testset "LockTimer credits good evidence by payback or by reset" begin
+    paying = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         resets_on_lock = false,
     )
-    resetting = GNSSReceiver.LockDwell(;
+    resetting = GNSSReceiver.LockTimer(;
         reference_integration_time = REFERENCE_T,
         warm_up_code_periods = 0,
         resets_on_lock = true,
@@ -481,7 +482,7 @@ end
     @test paying.out_of_lock_time ≈ 100u"ms"
     @test resetting.out_of_lock_time ≈ 100u"ms"
 
-    # One good chunk: the paying dwell gives back one chunk, the resetting one clears.
+    # One good chunk: the paying timer gives back one chunk, the resetting one clears.
     paying = GNSSReceiver.update(paying, false, 4u"ms")
     resetting = GNSSReceiver.update(resetting, false, 4u"ms")
     @test paying.out_of_lock_time ≈ 96u"ms"
@@ -507,35 +508,35 @@ end
     for (code_period, factor) in ((1u"ms", 1), (4u"ms", 4), (10u"ms", 10))
         code = GNSSReceiver.CodeLockDetector(; reference_integration_time = code_period)
         @test code.reference_integration_time ≈ code_period
-        @test code.dwell.out_of_lock_time_threshold ≈ factor * 200u"ms"
-        @test code.dwell.warm_up_time_threshold ≈ factor * 80u"ms"
-        @test code.dwell.confirm_time_threshold ≈ factor * 200u"ms"
-        @test code.dwell.pull_in_time_threshold ≈ 800u"ms"
-        @test code.dwell.pull_in_out_of_lock_time_threshold ≈
+        @test code.timer.out_of_lock_time_threshold ≈ factor * 200u"ms"
+        @test code.timer.warm_up_time_threshold ≈ factor * 80u"ms"
+        @test code.timer.confirm_time_threshold ≈ factor * 200u"ms"
+        @test code.timer.pull_in_time_threshold ≈ 800u"ms"
+        @test code.timer.pull_in_out_of_lock_time_threshold ≈
               max(600u"ms", factor * 200u"ms")
-        @test code.dwell.ranging_confirm_time_threshold ≈ max(600u"ms", factor * 200u"ms")
+        @test code.timer.ranging_confirm_time_threshold ≈ max(600u"ms", factor * 200u"ms")
         # 2 s, unless the warm-up and confirm run outlast it (2.8 s on a 10 ms code).
-        @test code.dwell.ranging_pull_in_time_threshold ≈
+        @test code.timer.ranging_pull_in_time_threshold ≈
               max(2u"s", factor * 80u"ms" + max(600u"ms", factor * 200u"ms"))
 
         carrier = GNSSReceiver.CarrierLockDetector(; reference_integration_time = code_period)
-        @test carrier.dwell.out_of_lock_time_threshold ≈ factor * 4u"s"
-        @test carrier.dwell.warm_up_time_threshold ≈ factor * 80u"ms"
+        @test carrier.timer.out_of_lock_time_threshold ≈ factor * 4u"s"
+        @test carrier.timer.warm_up_time_threshold ≈ factor * 80u"ms"
         # `pull_in_out_of_lock_time` is floored at the steady value, so the carrier
         # detector's two stages are equal: it is deliberately unstaged.
-        @test carrier.dwell.pull_in_out_of_lock_time_threshold ≈ factor * 4u"s"
+        @test carrier.timer.pull_in_out_of_lock_time_threshold ≈ factor * 4u"s"
     end
 
     # A Galileo E1B satellite may range after 80 + 200 code periods of evidence, 1.12 s,
     # rather than the 2.72 s that 80 + 600 code periods made it wait; a GPS L1C-D one, whose
     # 200-code-period confirm run is itself 2 s, after 2.8 s rather than 6.8 s.
     for (code_period, ready_after) in ((4u"ms", 1.12u"s"), (10u"ms", 2.8u"s"))
-        dwell =
-            GNSSReceiver.CodeLockDetector(; reference_integration_time = code_period).dwell
+        timer =
+            GNSSReceiver.CodeLockDetector(; reference_integration_time = code_period).timer
         ready_at = nothing
         while ready_at === nothing
-            dwell = GNSSReceiver.update(dwell, false, code_period)
-            GNSSReceiver.is_ranging_ready(dwell) && (ready_at = dwell.elapsed)
+            timer = GNSSReceiver.update(timer, false, code_period)
+            GNSSReceiver.is_ranging_ready(timer) && (ready_at = timer.elapsed)
         end
         @test ready_at ≈ ready_after
     end
@@ -545,20 +546,20 @@ end
     l1ca = get_code_period(GPSL1CA())
     @test GNSSReceiver.CodeLockDetector(;
         reference_integration_time = l1ca,
-    ).dwell.out_of_lock_time_threshold ≈ 200u"ms"
+    ).timer.out_of_lock_time_threshold ≈ 200u"ms"
     @test GNSSReceiver.CarrierLockDetector(;
         reference_integration_time = l1ca,
-    ).dwell.out_of_lock_time_threshold ≈ 4u"s"
+    ).timer.out_of_lock_time_threshold ≈ 4u"s"
 
     # Tracking reports integration times in `Hz^-1`; that must configure identically, so the
     # constructors have to `uconvert` rather than assume seconds.
     in_inverse_hz = uconvert(u"Hz^-1", 4u"ms")
     @test GNSSReceiver.CodeLockDetector(;
         reference_integration_time = in_inverse_hz,
-    ).dwell.out_of_lock_time_threshold ≈ 800u"ms"
+    ).timer.out_of_lock_time_threshold ≈ 800u"ms"
     @test GNSSReceiver.CarrierLockDetector(;
         reference_integration_time = in_inverse_hz,
-    ).dwell.warm_up_time_threshold ≈ 320u"ms"
+    ).timer.warm_up_time_threshold ≈ 320u"ms"
 
     # A count that cannot describe a timing is rejected rather than silently scaled into a
     # negative threshold, which would read as "out of lock" from the very first update.
@@ -585,7 +586,7 @@ end
         detector = GNSSReceiver.update(detector, 45u"dBHz", REFERENCE_T, 4u"ms")
     end
     @test GNSSReceiver.is_in_lock(detector)
-    @test detector.dwell.out_of_lock_time == 0u"s"
+    @test detector.timer.out_of_lock_time == 0u"s"
 
     # CN0 below threshold accumulates out-of-lock time until lock is declared lost. A fresh
     # detector is still in its pull-in stage, so what it tolerates is the 600 ms pull-in
@@ -594,18 +595,18 @@ end
         detector = GNSSReceiver.update(detector, 10u"dBHz", REFERENCE_T, 4u"ms")
     end
     @test !GNSSReceiver.is_in_lock(detector)
-    @test detector.dwell.out_of_lock_time >= 600u"ms"
+    @test detector.timer.out_of_lock_time >= 600u"ms"
     @test !GNSSReceiver.has_pulled_in(detector)
 
     # A healthy CN0 again pays the accumulated out-of-lock time back down.
-    accumulated = detector.dwell.out_of_lock_time
+    accumulated = detector.timer.out_of_lock_time
     detector = GNSSReceiver.update(detector, 45u"dBHz", REFERENCE_T, 4u"ms")
-    @test detector.dwell.out_of_lock_time < accumulated
-    @test detector.dwell.out_of_lock_time == accumulated - 4u"ms"
+    @test detector.timer.out_of_lock_time < accumulated
+    @test detector.timer.out_of_lock_time == accumulated - 4u"ms"
 end
 
-@testset "CodeLockDetector caps the out-of-lock dwell so recovery is bounded" begin
-    # The dwell is paid back at the rate it is spent, so an uncapped accumulation would make
+@testset "CodeLockDetector caps the out-of-lock clock so recovery is bounded" begin
+    # The clock is paid back at the rate it is spent, so an uncapped accumulation would make
     # re-declaring lock take as long as the outage before it — minutes for a vector-tracking
     # member carried through a tunnel, which is exactly the case the bridging is for.
     detector = GNSSReceiver.CodeLockDetector(;
@@ -625,10 +626,10 @@ end
     # The cap follows the *current stage*, not the fixed steady-state threshold. Capping a
     # pull-in detector at twice 200 ms would silently truncate its 600 ms allowance to 400.
     @test !GNSSReceiver.has_pulled_in(detector)
-    @test detector.dwell.out_of_lock_time ==
+    @test detector.timer.out_of_lock_time ==
           GNSSReceiver.OUT_OF_LOCK_TIME_CAP_FACTOR *
           GNSSReceiver.current_out_of_lock_time_threshold(detector)
-    @test detector.dwell.out_of_lock_time == 1200u"ms"
+    @test detector.timer.out_of_lock_time == 1200u"ms"
 
     # One stage threshold's worth of good signal therefore brings it back, not sixty
     # seconds': 151 updates of 4 ms pay 604 ms off the 1200 ms cap, crossing back under the
@@ -637,7 +638,7 @@ end
         detector = GNSSReceiver.update(detector, 45u"dBHz", REFERENCE_T, 4u"ms")
     end
     @test GNSSReceiver.is_in_lock(detector)
-    @test detector.dwell.out_of_lock_time <
+    @test detector.timer.out_of_lock_time <
           GNSSReceiver.current_out_of_lock_time_threshold(detector)
 
     # Once the handover has latched closed the cap tightens with the stage: twice 200 ms.
@@ -652,7 +653,7 @@ end
     for _ = 1:15_000
         settled = GNSSReceiver.update(settled, 10u"dBHz", REFERENCE_T, 4u"ms")
     end
-    @test settled.dwell.out_of_lock_time == 400u"ms"
+    @test settled.timer.out_of_lock_time == 400u"ms"
     for _ = 1:51
         settled = GNSSReceiver.update(settled, 45u"dBHz", REFERENCE_T, 4u"ms")
     end
@@ -668,7 +669,7 @@ end
         warm_up_code_periods = 80,
     )
     detector = GNSSReceiver.update(detector, 5u"dBHz", REFERENCE_T, 4u"ms")
-    @test detector.dwell.out_of_lock_time == 0u"s"
+    @test detector.timer.out_of_lock_time == 0u"s"
     @test GNSSReceiver.is_in_lock(detector)
 end
 
@@ -733,17 +734,17 @@ end
 end
 
 @testset "CodeLockDetector survives the handover transient" begin
-    # What the code-period dwell and the staging are for, as a deterministic case. A
+    # What the code-period allowance and the staging are for, as a deterministic case. A
     # marginal satellite reads below its true C/N0 through the handover, because the prompt
     # sits off the correlation peak until the loops have pulled the coarse acquisition
     # estimate in. Measured on synthetic handovers at this receiver's own worst-case
     # residual, the peak accumulated out-of-lock demand for a satellite the receiver should
     # keep reaches 0.51 s on GPS L1C-D at 31 dBHz and 320 ms on GPS L1 C/A at 32 dBHz — more
-    # than an absolute 200 ms dwell allows.
+    # than an absolute 200 ms allowance tolerates.
     #
-    # Replayed here on a 10 ms code, where that absolute 200 ms dwell is only 20 code
+    # Replayed here on a 10 ms code, where that absolute 200 ms allowance is only 20 code
     # periods: a satellite 4 dB under threshold for 1 s is dropped by it and held by the
-    # 200-code-period dwell, which is 2 s here.
+    # 200-code-period allowance, which is 2 s here.
     code_period = get_code_period(GPSL1C_D())
     @test code_period ≈ 10u"ms"
     transient_cn0 = 26u"dBHz"
@@ -758,18 +759,18 @@ end
         reference_integration_time = code_period,
         absolute_code_kwargs(code_period)...,
     )
-    # On a 10 ms code the 200-code-period steady-state dwell already outlasts the 600 ms
+    # On a 10 ms code the 200-code-period steady-state allowance already outlasts the 600 ms
     # handover allowance, so the floor makes the two stages one.
-    @test scaled.dwell.pull_in_out_of_lock_time_threshold ≈ 2u"s"
-    @test scaled.dwell.out_of_lock_time_threshold ≈ 2u"s"
+    @test scaled.timer.pull_in_out_of_lock_time_threshold ≈ 2u"s"
+    @test scaled.timer.out_of_lock_time_threshold ≈ 2u"s"
 
     # 1 s of depressed CN0 at 10 ms records, then recovery.
     for _ = 1:100
         scaled = GNSSReceiver.update(scaled, transient_cn0, code_period, 10u"ms")
         absolute = GNSSReceiver.update(absolute, transient_cn0, code_period, 10u"ms")
     end
-    @test !GNSSReceiver.is_in_lock(absolute)   # the absolute dwell drops it
-    @test GNSSReceiver.is_in_lock(scaled)      # the code-period dwell holds it
+    @test !GNSSReceiver.is_in_lock(absolute)   # the absolute allowance drops it
+    @test GNSSReceiver.is_in_lock(scaled)      # the code-period allowance holds it
 
     # Recovery: 0.2 s of out-of-lock time to pay back (the first 0.8 s fell in the warm-up),
     # then `confirm_code_periods` (200, i.e. 2 s here) of uninterrupted good evidence.
@@ -777,8 +778,8 @@ end
         scaled = GNSSReceiver.update(scaled, recovered_cn0, code_period, 10u"ms")
     end
     @test GNSSReceiver.is_in_lock(scaled)
-    @test scaled.dwell.out_of_lock_time == 0u"s"
-    @test scaled.dwell.pulled_in
+    @test scaled.timer.out_of_lock_time == 0u"s"
+    @test scaled.timer.pulled_in
     @test GNSSReceiver.is_ranging_ready(scaled)
 
     # A genuine fade is noticed after 200 code periods — 2 s on this 10 ms code.
@@ -799,10 +800,10 @@ end
     @test state.code_lock_detector.reference_integration_time ==
           get_code_period(GPSL1CA())
     # Both detectors must be anchored, not just the code one.
-    @test state.code_lock_detector.dwell.out_of_lock_time_threshold ≈ 200u"ms"
-    @test state.carrier_lock_detector.dwell.out_of_lock_time_threshold ≈ 4u"s"
+    @test state.code_lock_detector.timer.out_of_lock_time_threshold ≈ 200u"ms"
+    @test state.carrier_lock_detector.timer.out_of_lock_time_threshold ≈ 4u"s"
 
-    # Galileo E1B's 4 ms code period gives dwells 4× longer, the same number of its 4×
+    # Galileo E1B's 4 ms code period gives allowances 4× longer, the same number of its 4×
     # longer records — the property whose absence made lock detection fail on the slower
     # signals. Built from the code period directly rather than through
     # `ReceiverSatState(GalileoE1B(), 1)`: that would construct a `GNSSDecoderState`,
@@ -812,10 +813,10 @@ end
     e1b_period = get_code_period(GalileoE1B())
     @test GNSSReceiver.CodeLockDetector(;
         reference_integration_time = e1b_period,
-    ).dwell.out_of_lock_time_threshold ≈ 800u"ms"
+    ).timer.out_of_lock_time_threshold ≈ 800u"ms"
     @test GNSSReceiver.CarrierLockDetector(;
         reference_integration_time = e1b_period,
-    ).dwell.out_of_lock_time_threshold ≈ 16u"s"
+    ).timer.out_of_lock_time_threshold ≈ 16u"s"
 end
 
 # ---------------------------------------------------------------------------------------
@@ -1058,15 +1059,15 @@ end
     # as a deliberate change.
     @test 0.05 < false_alarm_one_period < 0.2
 
-    # The out-of-lock dwell is what actually suppresses those transients: end to end, pure
-    # noise loses lock for every record length. 500 updates rather than 200, because a fresh
-    # detector is in its pull-in stage (600 code periods) and the moment ratio pays time
-    # back on the ~10% of noise realizations that clear the threshold, so the clock climbs
-    # at only ~0.8 of `signal_duration` per update.
+    # The out-of-lock allowance is what actually suppresses those transients: end to end,
+    # pure noise loses lock for every record length. 500 updates rather than 200, because a
+    # fresh detector is in its pull-in stage (600 code periods) and the moment ratio pays
+    # time back on the ~10% of noise realizations that clear the threshold, so the clock
+    # climbs at only ~0.8 of `signal_duration` per update.
     for num_code_periods in (1, 20)
         driven = synthetic_drive(synthetic_detector(), 0.0dBHz, num_code_periods, 1:500)
         @test !GNSSReceiver.is_in_lock(driven)
-        @test driven.dwell.out_of_lock_time >=
+        @test driven.timer.out_of_lock_time >=
               GNSSReceiver.current_out_of_lock_time_threshold(driven)
     end
 end
@@ -1088,10 +1089,10 @@ end
         ) == 0.0
     end
 
-    # The consequence end to end: the out-of-lock dwell is spent monotonically instead of
-    # being paid back on the realizations the moment ratio let through, so lock is lost in
-    # exactly the warm-up plus the dwell the detector's *current stage* allows — a fresh
-    # detector is in pull-in, so 20 + 150 updates of 4 ms.
+    # The consequence end to end: the out-of-lock allowance is spent monotonically instead
+    # of being paid back on the realizations the moment ratio let through, so lock is lost
+    # in exactly the warm-up plus the allowance the detector's *current stage* allows — a
+    # fresh detector is in pull-in, so 20 + 150 updates of 4 ms.
     duration = 4u"ms"
     for num_updates in (169, 170)
         driven = synthetic_drive(
@@ -1103,7 +1104,7 @@ end
             make_estimator = default_estimator,
         )
         @test GNSSReceiver.is_in_lock(driven) == (num_updates < 170)
-        @test driven.dwell.out_of_lock_time ≈ (num_updates - 20) * duration
+        @test driven.timer.out_of_lock_time ≈ (num_updates - 20) * duration
     end
 end
 
@@ -1123,14 +1124,14 @@ end
     # A healthy signal warms up, stays locked, and latches out of its pull-in stage.
     healthy = synthetic_drive(synthetic_detector(), 45.0dBHz, 1, 1:200; make_estimator)
     @test GNSSReceiver.is_in_lock(healthy)
-    @test healthy.dwell.out_of_lock_time == 0u"s"
+    @test healthy.timer.out_of_lock_time == 0u"s"
     @test GNSSReceiver.has_pulled_in(healthy)
 
-    # Then it collapses: lock is lost once the steady-state dwell accumulates — the tighter
+    # Then it collapses: lock is lost once the steady-state allowance is spent — the tighter
     # threshold, because the handover latched closed while the signal was healthy.
     collapsed = synthetic_drive(healthy, 5.0dBHz, 1, 201:400; make_estimator)
     @test !GNSSReceiver.is_in_lock(collapsed)
-    @test collapsed.dwell.out_of_lock_time >=
+    @test collapsed.timer.out_of_lock_time >=
           GNSSReceiver.current_out_of_lock_time_threshold(collapsed)
 
     # A 20 dBHz signal is 10 dB under the threshold, so one-period records drop it — but
@@ -1143,11 +1144,11 @@ end
         synthetic_drive(synthetic_detector(), 20.0dBHz, 20, 1:500; make_estimator)
     @test !GNSSReceiver.is_in_lock(on_one_period)
     @test GNSSReceiver.is_in_lock(on_twenty_periods)
-    @test on_twenty_periods.dwell.out_of_lock_time == 0u"s"
+    @test on_twenty_periods.timer.out_of_lock_time == 0u"s"
 end
 
 # ---------------------------------------------------------------------------------------
-# CarrierLockDetector — a dwell over the carrier loop's phase-lock verdict
+# CarrierLockDetector — a timer over the carrier loop's phase-lock verdict
 # ---------------------------------------------------------------------------------------
 
 carrier_detector(; kwargs...) =
@@ -1158,9 +1159,9 @@ carrier_detector(; kwargs...) =
     for _ = 1:200
         detector = GNSSReceiver.update(detector, false, 4u"ms")
     end
-    @test detector.dwell.out_of_lock_time > 0u"s"
+    @test detector.timer.out_of_lock_time > 0u"s"
     @test GNSSReceiver.is_in_lock(detector)
-    # Sustained, it loses lock once the 4 s dwell is exhausted.
+    # Sustained, it loses lock once the 4 s allowance is exhausted.
     for _ = 1:1000
         detector = GNSSReceiver.update(detector, false, 4u"ms")
     end
@@ -1170,7 +1171,7 @@ carrier_detector(; kwargs...) =
     # a *consecutive* run of failures is needed to declare loss. TrackingLoops' indicator is
     # itself averaged over 0.1 s, so a single reading above threshold is not a single prompt.
     detector = GNSSReceiver.update(detector, true, 4u"ms")
-    @test detector.dwell.out_of_lock_time == 0u"s"
+    @test detector.timer.out_of_lock_time == 0u"s"
     @test GNSSReceiver.is_in_lock(detector)
 end
 
@@ -1183,7 +1184,7 @@ end
         detector = GNSSReceiver.update(detector, isodd(i), 4u"ms")
     end
     @test GNSSReceiver.is_in_lock(detector)
-    @test detector.dwell.out_of_lock_time <= 4.001u"ms"
+    @test detector.timer.out_of_lock_time <= 4.001u"ms"
 end
 
 @testset "CarrierLockDetector drops a loop that never reports phase lock" begin
@@ -1193,17 +1194,17 @@ end
 
     # TrackingLoops reports a loop as not phase-locked until its indicator's averages span
     # 0.1 s, and for good once a dead correlator has made the indicator non-finite, so a
-    # channel that never produces a reading is dropped by the dwell rather than held in
+    # channel that never produces a reading is dropped by the timer rather than held in
     # lock forever.
     nan_fed = GNSSReceiver.update(fresh, false, 4u"ms")
-    for _ = 1:1100                          # 4.4 s: past the warm-up and the 4 s dwell
+    for _ = 1:1100                          # 4.4 s: past the warm-up and the 4 s allowance
         nan_fed = GNSSReceiver.update(nan_fed, false, 4u"ms")
     end
     @test !GNSSReceiver.is_in_lock(nan_fed)
     @test !GNSSReceiver.is_ranging_ready(nan_fed)
 
     # GPS L1 C/A's 80 ms warm-up ends before TrackingLoops' first reading at 100 ms; the
-    # 20 ms between cost the dwell nothing, and lock evidence from then on is credited.
+    # 20 ms between cost the timer nothing, and lock evidence from then on is credited.
     filling = carrier_detector()
     for k = 1:250                           # 1 s
         filling = GNSSReceiver.update(filling, k * 4 > 100, 4u"ms")
@@ -1213,8 +1214,9 @@ end
     @test GNSSReceiver.is_ranging_ready(filling)
 end
 
-@testset "Lock detector constructors validate their dwell" begin
-    # The dwell's own validation reaches through the detector constructors' `dwell_kwargs...`.
+@testset "Lock detector constructors validate their timer" begin
+    # The timer's own validation reaches through the detector constructors'
+    # `timer_kwargs...`.
     @test_throws ArgumentError carrier_detector(; out_of_lock_code_periods = 0)
     @test_throws ArgumentError GNSSReceiver.CodeLockDetector(;
         reference_integration_time = REFERENCE_T,

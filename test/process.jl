@@ -194,7 +194,8 @@ end
 # the reacquisition back-off (`should_reacquire`) — pass a value past the first
 # back-off step (200 ms) to make the sat eligible for reacquisition.
 # Driven through `update` rather than written field by field, so it stays correct across a
-# retuning of the stage timings (and across the struct layout, which now nests a `LockDwell`).
+# retuning of the stage timings (and across the struct layout, which now nests a
+# `LockTimer`).
 function out_of_lock_code_detector()
     detector = GNSSReceiver.CodeLockDetector(;
         cn0_threshold = 30.0u"dBHz",
@@ -202,7 +203,7 @@ function out_of_lock_code_detector()
         reference_integration_time = 1u"ms",
     )
     # Enough clean evidence to latch out of the pull-in stage, so the loop below only has to
-    # spend the (tighter) steady-state dwell.
+    # spend the (tighter) steady-state allowance.
     for _ = 1:100
         detector = GNSSReceiver.update(detector, 45.0u"dBHz", 1u"ms", 4u"ms")
     end
@@ -267,7 +268,7 @@ fresh_carrier_detector() =
 
 # Detectors driven to ranging readiness through `update` on healthy evidence, exactly as
 # `out_of_lock_code_detector` above drives one to loss: the helper never touches a field, so
-# it stays independent of the dwell's layout, of its stage timings and of how ranging
+# it stays independent of the timer's layout, of its stage timings and of how ranging
 # readiness is decided. The loop asks the detector instead of counting a fixed number of
 # updates (~680 code periods of clean evidence on GPS L1 C/A today), so retuning the
 # thresholds cannot silently turn this into a different test; the cap only stops a runaway
@@ -540,8 +541,8 @@ end
     # The carrier detector judges the carrier loop's own phase-lock verdict rather than
     # recomputing one from the prompts, so after every chunk it has to be exactly the
     # previous detector advanced by the tracked satellite's `is_phase_locked`. Noise only,
-    # which leaves the satellite in lock through the code detector's warm-up and dwell; 40
-    # chunks of 4 ms run past the indicator's 100 ms time constant.
+    # which leaves the satellite in lock through the code detector's warm-up and allowance;
+    # 40 chunks of 4 ms run past the indicator's 100 ms time constant.
     signal = GPSL1CA()
     key = get_signal_id(signal)
     bk = get_band_id(GNSSReceiver.signal_band(signal))
