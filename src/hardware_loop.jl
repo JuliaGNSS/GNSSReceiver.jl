@@ -29,6 +29,8 @@ mutable struct HardwareLoop
     process::Union{Nothing,Base.Process}
     const num_channels::Int
     const bands::Vector{HLP.BandEntry}
+    # The signals the loop tracks, with its carrier Doppler pull-in range for each.
+    const signals::Vector{HLP.SignalEntry}
     sequence::UInt64
     events::Int
     lost_events::Int
@@ -52,8 +54,8 @@ function HardwareLoop(segment_path::AbstractString; spawn::Union{Nothing,Base.Ab
         process = run(spawn; wait = false)
     end
     segment = _wait_for_segment(path, process, Float64(attach_timeout))
-    loop = HardwareLoop(path, segment, process, HLP.channel_count(segment), HLP.band_table(segment), 0, 0, 0, 0,
-                        ReentrantLock(), nothing)
+    loop = HardwareLoop(path, segment, process, HLP.channel_count(segment), HLP.band_table(segment),
+                        HLP.signal_table(segment), 0, 0, 0, 0, ReentrantLock(), nothing)
     HLP.set_receiver_pid!(segment, getpid())
     HLP.receiver_heartbeat!(segment)
     for ch = 1:loop.num_channels
@@ -164,43 +166,61 @@ function drain_events!(f::F, loop::HardwareLoop; on_lost::L = ch -> nothing) whe
     loop
 end
 
+"""
+    carrier_doppler_pull_in_range(loop::HardwareLoop, signal) -> Hz
+
+The largest carrier Doppler error the loop process's tracking loop pulls a
+satellite of `signal` in from, as its signal table publishes it: the receiver
+hands satellites over within it, so it sizes its acquisition's Doppler bins from it.
+"""
+function carrier_doppler_pull_in_range(loop::HardwareLoop, signal::AbstractGNSSSignal)
+    id = HLP.FixedName(get_signal_id(signal))
+    index = findfirst(entry -> entry.signal == id, loop.signals)
+    isnothing(index) && throw(ArgumentError(
+        "the loop process at $(loop.path) does not track $(get_signal_id(signal)); its signal table lists " *
+        join((String(entry.signal) for entry in loop.signals), ", ")))
+    loop.signals[index].carrier_doppler_pull_in_range_hz * Hz
+end
+
 # ── Arm commands ─────────────────────────────────────────────────────────────
 
-# The tap offsets the loop's correlator for `signal` expects, in samples,
-# latest tap first, as a fixed tuple.
-function hardware_tap_shifts(signal::AbstractGNSSSignal, sampling_freq_hz::Float64, num_ants::NumAnts)
-    template = TrackingLoops.get_default_correlator(signal, num_ants)
-    shifts = TrackingLoops.get_correlator_sample_shifts(
-        template,
-        sampling_freq_hz,
-        ustrip(Hz, get_code_frequency(signal)),
+# The correlator sample offsets the loop's correlator bank for `signal` expects,
+# latest replica first, as a fixed tuple, and how many there are.
+function hardware_correlator_sample_offsets(signal::AbstractGNSSSignal, sampling_frequency_hz::Float64,
+                                            num_ants::NumAnts)
+    correlator_bank = TrackingLoops.get_default_correlator_bank(signal, num_ants)
+    offsets = TrackingLoops.calc_correlator_sample_offsets(
+        correlator_bank,
+        sampling_frequency_hz,
+        ustrip(Hz, get_chip_rate(signal)),
     )
-    ntuple(i -> i <= length(shifts) ? Int32(shifts[i]) : Int32(0), Val(5)), length(shifts)
+    ntuple(i -> i <= length(offsets) ? Int32(offsets[i]) : Int32(0), Val(5)), length(offsets)
 end
 
 """
-    arm_command(signal, prn; carrier_doppler, code_phase, valid_at_sample,
-                sampling_freq_hz, group_key, signal_index = 1, rf_input = 1,
-                num_ants = NumAnts(1), replica_amplitude = 1.0)
+    arm_command(signal, prn; carrier_doppler, code_phase, application_sample_index,
+                sampling_frequency_hz, group_key, signal_index = 1, band = 1,
+                num_ants = NumAnts(1))
 
 The `ArmCommand` for one satellite signal: the Dopplers and the code phase
-the acquisition measured at device sample `valid_at_sample`, the loop's own
-tap layout for the signal, and the RF input to correlate on.
+the acquisition measured at device sample `application_sample_index`, the
+loop's own correlator layout for the signal, and the band (an entry of the band
+table, which names the RF input, the device and the sampling frequency) to
+correlate on.
 """
 function arm_command(
     signal::AbstractGNSSSignal,
     prn::Integer;
     carrier_doppler,
     code_phase::Real,
-    valid_at_sample::Integer,
-    sampling_freq_hz::Float64,
+    application_sample_index::Integer,
+    sampling_frequency_hz::Float64,
     group_key::Symbol = get_signal_id(signal),
     signal_index::Integer = 1,
-    rf_input::Integer = 1,
+    band::Integer = 1,
     num_ants::NumAnts = NumAnts(1),
-    replica_amplitude::Real = 1.0,
 )
-    shifts, num_taps = hardware_tap_shifts(signal, sampling_freq_hz, num_ants)
+    offsets, num_correlators = hardware_correlator_sample_offsets(signal, sampling_frequency_hz, num_ants)
     carrier_hz = Float64(ustrip(Hz, carrier_doppler))
     HLP.ArmCommand(;
         signal = get_signal_id(signal),
@@ -208,15 +228,11 @@ function arm_command(
         prn,
         signal_index,
         carrier_doppler_hz = carrier_hz,
-        code_doppler_hz = carrier_hz * get_code_center_frequency_ratio(signal),
+        code_doppler_hz = carrier_hz * get_chip_rate_to_center_frequency_ratio(signal),
         code_phase_chips = Float64(code_phase),
-        valid_at_sample,
-        tap_sample_shifts = shifts,
-        num_taps,
-        sampling_freq_hz,
-        rf_input,
-        replica_amplitude,
-        code_amplitude = Float64(get_code_amplitude(signal)),
-        carrier_phase_offset = Float64(get_carrier_phase_offset(signal)),
+        application_sample_index,
+        correlator_sample_offsets = offsets,
+        num_correlators,
+        band,
     )
 end
