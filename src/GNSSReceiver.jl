@@ -27,6 +27,10 @@ using StaticArrays,
     Dictionaries,
     Dates
 
+# The protocol a hardware correlator's loop process speaks (see
+# `hardware_loop.jl`); the loop process itself is HardwareLoopCore's.
+import HardwareLoopProtocol
+
 # The tracking loops themselves — the scalar loop, and vector tracking's
 # `VectorTrackingLoop`, whose navigation processor decodes every satellite, solves the
 # PVT and closes the loops itself — live in TrackingLoops. Tracking re-exports the
@@ -119,7 +123,8 @@ export ReceiverState,
     write_to_file,
     gnss_receiver_gui,
     gnss_write_to_file,
-    RinexConfig
+    RinexConfig,
+    HardwareLoop
 
 include("lock_detector.jl")
 include("beamformer.jl")
@@ -684,6 +689,7 @@ include("gui.jl")
 include("dashboard.jl")
 using .Dashboard: gui
 include("save_data.jl")
+include("hardware_loop.jl")
 
 """
     gnss_receiver_gui(; signal = GPSL1CA(), sampling_frequency = 2e6Hz, kwargs...)
