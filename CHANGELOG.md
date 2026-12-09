@@ -1,5 +1,93 @@
 # Changelog
 
+# [7.0.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v6.1.1...v7.0.0) (2026-12-09)
+
+
+* build(deps)!: build on GNSSSignals 5, GNSSDecoder 6, PositionVelocityTime 8, TrackingLoops 7, Tracking 12, Acquisition 4.1 and RINEXParser 5 ([4635da3](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/4635da3cf28e968b4be3adafb0cf45a9536de646))
+* feat(rinex)!: take the carrier phase from Tracking's accumulated count ([317507e](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/317507e6ba01d5d6be0162ecf9124ee52b4de04d))
+* refactor!: call the lock detectors' out-of-lock timer LockTimer ([ba9b3e8](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/ba9b3e89b3fd00b9a2fea4e22d0881f456bf237c))
+* refactor!: fix the acquisition false-alarm probability inside the receiver ([6e9a63f](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/6e9a63f029a21ca88f99bee14f1ff933cbbe7a50))
+* refactor!: keep only the carrier loop's verdict in CarrierLockDetector ([75b1796](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/75b1796c0d98afd315a68d9fde5d10aa261314c1))
+* refactor!: keep the vector loop's C/N₀ mask apart from the code-lock threshold ([e8dd87c](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/e8dd87c6739fd5bd0c5093f835b29a73cbaaf998))
+* refactor!: name things one way ([2eb856e](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/2eb856ea5685a01170ca6293ea2e2d3ebc881c4f))
+* refactor!: spell out the frequency keywords, and call the year approximate_year ([8a08b40](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/8a08b40a6f1c6eee2125d204b61373401fcc5a26))
+
+
+### Bug Fixes
+
+* **process:** count the runtime in samples rather than summing chunk durations ([3f73f6e](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/3f73f6ebd8f8f5f173ecf0ff7ed0b330cfc76ae6))
+
+
+### BREAKING CHANGES
+
+* LockDwell is LockTimer, and the field CodeLockDetector and
+CarrierLockDetector hold it in is timer rather than dwell, without deprecated aliases. The
+keywords the detectors forward to it are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* GNSSReceiver requires Tracking 12.1. CarrierPhaseAccumulator's second
+argument is Tracking's accumulated carrier phase at the arc's start rather than the
+carrier Doppler, and advance!(acc, accumulated, runtime, chunk) takes the count rather
+than the fractional phase, Doppler and intermediate frequency.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* code_lock_cn0_threshold of receive and ReceiverState no longer sets the
+vector loop's min_tracking_cn0, and takes a C/N₀ rather than nothing (30 dB-Hz by
+default); get_default_code_lock_cn0_threshold is removed. ReceiverState drops its type
+parameter for the threshold.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* process no longer takes the keyword acq_pfa.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* GNSSReceiver requires GNSSSignals 5, GNSSDecoder 6,
+PositionVelocityTime 8, TrackingLoops 7, Tracking 12, Acquisition 4.1 and RINEXParser 5,
+and its payloads carry PositionVelocityTime 8's PVTSolution: observations instead of
+sats, and no clock bias (see its release notes). VTStatus is removed:
+ReceiverDataOfInterest's field vt is vector_tracking_status, a
+TrackingLoops.VectorTrackingStatus or nothing, and the loop's members are its new field
+vector_tracking_members (empty under scalar tracking); GUIData's field vt is
+vector_tracking_status. Renamed, without deprecated aliases:
+- the re-exported NavigationFilterConfig is NavFilterConfig, and its
+  insufficient_meas_timeout keyword is measurement_deficit_timeout;
+- ReceiverState's navigation_cycle is navigation_update_index;
+- RinexSignalLayout loses its sampling_frequency, which the carrier phase correction
+  reads off the tracking state, and RinexLogger its sampling-frequency argument.
+GalileoE1B() and GalileoE1C() track the BOC(1,1) replicas; pass GalileoE1B(CBOC) /
+GalileoE1C(CBOC) for the full signals.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* CarrierLockDetector loses its phase_lock_indicator and phase_locked
+fields and the phase_lock_indicator accessor (and the internal is_out_of_phase_lock);
+update(::CarrierLockDetector, phase_locked, signal_duration) takes no indicator. Read the
+indicator off the satellite's Doppler-estimator state with
+TrackingLoops.phase_lock_indicator.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* renamed, without deprecated aliases:
+- gnss_receiver_gui's and gnss_write_to_file's keyword system is signal;
+- the keyword max_meas of receive and gnss_receiver_gui is max_sample_amplitude;
+- SatelliteDataOfInterest's and ReceiverSatState's field in_vt_loop is
+  vector_controlled, and VTStatus's member_sats is vector_tracking_members;
+- EigenBeamformer's field beamformer is weights;
+- RinexLogger's field systems is satellite_systems;
+- the keyword acquire_every of receive and process is acquisition_interval.
+receive's positional systems and systems_per_band, and ReceiverState's systems, are
+documented as signals and signals_per_band; positional names are not part of the API,
+so calls are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* keywords are renamed, without deprecated aliases.
+- receive's interm_freq is intermediate_frequency, and the multi-band method's
+  interm_freqs intermediate_frequencies.
+- gnss_receiver_gui's sampling_freq and interm_freq are sampling_frequency and
+  intermediate_frequency, and gnss_write_to_file's sampling_freq
+  sampling_frequency.
+- read_files' and read_uint8_iq_file's sample_rate is sampling_frequency.
+- pvt_approximate_year is approximate_year.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
 ## [6.1.1](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v6.1.0...v6.1.1) (2026-10-23)
 
 
