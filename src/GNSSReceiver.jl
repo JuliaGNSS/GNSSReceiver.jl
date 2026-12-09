@@ -690,6 +690,7 @@ include("dashboard.jl")
 using .Dashboard: gui
 include("save_data.jl")
 include("hardware_loop.jl")
+include("hardware_sat.jl")
 
 """
     gnss_receiver_gui(; signal = GPSL1CA(), sampling_frequency = 2e6Hz, kwargs...)
