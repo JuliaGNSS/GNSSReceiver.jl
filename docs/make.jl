@@ -29,6 +29,7 @@ makedocs(
         "Custom Receiver Output" => "custom_output.md",
         "RINEX Output" => "rinex.md",
         "Graphical User Interface" => "gui.md",
+        "Hardware Correlator" => "hardware_correlator.md",
         "API Reference" => "api.md",
     ],
     checkdocs = :exports,
