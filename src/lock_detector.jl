@@ -60,7 +60,7 @@ of one primary code period and its handover timings are durations — see
 ## Why there are two stages
 
 The acquisition → tracking handover is deliberately coarse: the acquisition Doppler bin is
-sized to half the loop's pull-in range (`receive`'s `pull_in_margin`), and the code phase is
+sized to half the loop's pull-in range (`PULL_IN_MARGIN`), and the code phase is
 only resolved to the sample grid, halved by `subsample_interpolation`. The loops need time to
 pull those errors in, and until they have, the prompt correlator sits off the correlation peak
 and carries less power than the satellite really has — so a *healthy* satellite reads below

@@ -206,6 +206,12 @@ end
 # a one-code-period record (see `CodeLockDetector`).
 const DEFAULT_CODE_LOCK_CN0_THRESHOLD = 30.0dBHz
 
+# The fraction of the carrier loop's pull-in range the acquisition Doppler bin spans on
+# either side (bin = 2·margin·pull_in, TrackingLoops' `calc_carrier_doppler_pull_in_range`),
+# so the worst-case post-acquisition residual lands inside the loop's capture range; a
+# smaller margin gives finer bins.
+const PULL_IN_MARGIN = 0.5
+
 # CFAR false-alarm probability of acquisition detection, the sole acquisition detector (no
 # C/N₀ floor). Fixed rather than a keyword: a false detection costs little, as the code
 # lock detector drops it within its allowance, and the receiver sets acquisition's

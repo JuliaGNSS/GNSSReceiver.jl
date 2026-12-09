@@ -306,6 +306,7 @@ function plan_band_acquisition(
     sampling_freq,
     acq_doppler_resolutions;
     prns = nothing,
+    min_doppler_coverage = nothing,
 )
     signals = as_signals(signals)
 
@@ -339,6 +340,7 @@ function plan_band_acquisition(
                 float(sampling_freq),
                 signal_prns;
                 max_doppler_bin_spacing = acq_doppler_resolution,
+                _doppler_coverage_kwargs(min_doppler_coverage)...,
             )
         end,
     )
@@ -349,6 +351,11 @@ function plan_band_acquisition(
 
     return signals, acq_plans, num_samples_for_acquisition
 end
+
+# `plan_acquire`'s Doppler span: its own default unless the caller widens it (a
+# front end whose oscillator is far off puts the satellites outside it).
+_doppler_coverage_kwargs(::Nothing) = (;)
+_doppler_coverage_kwargs(coverage) = (; min_doppler_coverage = coverage)
 
 # Whether the processing loop emits the state `process` just produced from `previous_state`.
 # Output follows the navigation solution: `process` moves `last_time_pvt_ran`
@@ -521,16 +528,12 @@ function receive(
     band_keys = map(s -> get_band_id(signal_band(first(s))), band_signals)
 
     # Acquisition Doppler resolution derived per signal from the carrier loops'
-    # *pull-in range* (bin = 2·margin·pull_in, TrackingLoops'
-    # `calc_carrier_doppler_pull_in_range`), so the worst-case post-acquisition residual
-    # lands inside the loop's capture range; a smaller `pull_in_margin` gives finer bins.
-    # The pull-in depends on the scalar loop a satellite runs fresh from acquisition and on
+    # *pull-in range* (see `PULL_IN_MARGIN`). The pull-in depends on the scalar loop a satellite runs fresh from acquisition and on
     # each group's ranging (driver) signal; that loop is the same in both modes, since
     # `VectorTrackingLoop` wraps it until the navigation filter takes the satellite over.
-    pull_in_margin = 0.5
     band_acq_doppler_resolutions = map(band_signals) do signals
         map(signals) do signal
-            2 * pull_in_margin *
+            2 * PULL_IN_MARGIN *
             calc_carrier_doppler_pull_in_range(SCALAR_TRACKING_LOOP, ranging_signal(signal))
         end
     end
