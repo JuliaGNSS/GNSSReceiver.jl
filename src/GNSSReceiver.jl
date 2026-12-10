@@ -27,6 +27,10 @@ using StaticArrays,
     Dictionaries,
     Dates
 
+# The protocol a hardware correlator's loop process speaks (see
+# `hardware_loop.jl`); the loop process itself is HardwareLoopCore's.
+import HardwareLoopProtocol
+
 # The tracking loops themselves — the scalar loop, and vector tracking's
 # `VectorTrackingLoop`, whose navigation processor decodes every satellite, solves the
 # PVT and closes the loops itself — live in TrackingLoops. Tracking re-exports the
@@ -119,7 +123,8 @@ export ReceiverState,
     write_to_file,
     gnss_receiver_gui,
     gnss_write_to_file,
-    RinexConfig
+    RinexConfig,
+    HardwareLoop
 
 include("lock_detector.jl")
 include("beamformer.jl")
@@ -205,6 +210,12 @@ end
 # The C/N₀ a satellite must hold for its code lock detector to keep it in lock, referred to
 # a one-code-period record (see `CodeLockDetector`).
 const DEFAULT_CODE_LOCK_CN0_THRESHOLD = 30.0dBHz
+
+# The fraction of the carrier loop's pull-in range the acquisition Doppler bin spans on
+# either side (bin = 2·margin·pull_in, TrackingLoops' `calc_carrier_doppler_pull_in_range`),
+# so the worst-case post-acquisition residual lands inside the loop's capture range; a
+# smaller margin gives finer bins.
+const PULL_IN_MARGIN = 0.5
 
 # CFAR false-alarm probability of acquisition detection, the sole acquisition detector (no
 # C/N₀ floor). Fixed rather than a keyword: a false detection costs little, as the code
@@ -678,6 +689,9 @@ include("gui.jl")
 include("dashboard.jl")
 using .Dashboard: gui
 include("save_data.jl")
+include("hardware_loop.jl")
+include("hardware_sat.jl")
+include("receive_hardware.jl")
 
 """
     gnss_receiver_gui(; signal = GPSL1CA(), sampling_frequency = 2e6Hz, kwargs...)
