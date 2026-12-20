@@ -63,7 +63,7 @@ rate) at a fixed internal false-alarm probability — there is no acquisition CN
 | Keyword | Default | Meaning |
 |---|---|---|
 | `acquisition_interval` | `10u"s"` | How often (in signal time) acquisition re-runs to look for new satellites. |
-| `prns` | `nothing` | Which PRNs to search for. `nothing` ⇒ each constellation's default range; a per-GNSS `NamedTuple`/`Dict` keyed by constellation; or a plain collection applied to every signal. |
+| `prns` | `nothing` | Which PRNs to search for. `nothing` ⇒ each constellation's default range; a `NamedTuple`/`Dict` keyed by constellation and/or by signal; or a plain collection applied to every signal. |
 
 ### Restricting the PRN search
 
@@ -78,9 +78,23 @@ data_channel = receive(
 ```
 
 A plain collection is applied to every signal, and `nothing` uses each constellation's
-default range — GPS 1:32, Galileo 1:36, BeiDou 1:63. Each signal's search is further
-restricted to the PRNs that actually broadcast its signal (GPS L5/L2C to the blocks that
-carry them; BeiDou B1C/B2a/B2b to the BDS-3 MEO/IGSO range 19-50).
+default range — GPS 1:32, Galileo 1:36, BeiDou 1:63. For GPS L5 and L2C, a constellation's
+PRNs (default or listed) are further narrowed to the satellites that broadcast the signal
+— the Block IIF/III (L5) and IIR-M/IIF/III (L2C) satellites as of October 2026 — so the
+list above searches L1 C/A on PRN 1, 8 and 30 but only L5 on those of them that carry it.
+
+To search a signal on exactly the PRNs you choose, key a list by the signal instead (its
+`get_signal_id`; for a `CombinedSignal`, its pilot's or its data component's). A signal's
+own list wins over its constellation's and is not narrowed to today's satellites, which is
+what a capture from before or after that snapshot needs:
+
+```julia
+prns = (GPS = [1, 8, 30], GPSL5Q = [1, 7, 8])
+```
+
+BeiDou B1C, B2a and B2b are always limited to PRN 19-50, the BDS-3 MEO and IGSO satellites
+their ICDs define them for, whichever way their PRNs are given. A key that names no
+constellation or signal being received is ignored with a warning.
 
 ## Front end & correlator
 

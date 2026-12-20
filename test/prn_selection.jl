@@ -3,12 +3,17 @@
 
     # L1 C/A and every Galileo signal broadcast on the whole constellation;
     # modernized GPS signals only on newer blocks.
-    @test G.broadcasting_prns(GPSL1CA()) === nothing
-    @test G.broadcasting_prns(GalileoE5aI()) === nothing
-    @test G.broadcasting_prns(GalileoE5bI()) === nothing
-    @test G.broadcasting_prns(GalileoE6B()) === nothing
-    @test !isnothing(G.broadcasting_prns(GPSL5I()))
-    @test issubset(G.broadcasting_prns(GPSL5I()), G.broadcasting_prns(GPSL2CM()))
+    # The GPS restriction is a snapshot of today's constellation (`current_prns`), not an
+    # ICD limit (`broadcasting_prns`).
+    @test G.current_prns(GPSL1CA()) === nothing
+    @test G.current_prns(GalileoE5aI()) === nothing
+    @test G.current_prns(GalileoE5bI()) === nothing
+    @test G.current_prns(GalileoE6B()) === nothing
+    @test !isnothing(G.current_prns(GPSL5I()))
+    @test issubset(G.current_prns(GPSL5I()), G.current_prns(GPSL2CM()))
+    for signal in (GPSL1CA(), GPSL5I(), GPSL5Q(), GPSL2CM(), GPSL2CL(), GalileoE1B())
+        @test G.broadcasting_prns(signal) === nothing
+    end
 
     # B1C/B2a/B2b are BDS-3 MEO/IGSO signals, so they are restricted to the PRNs BDS-3
     # assigns those orbits (19-50) — its GEO satellites (59-62) and all of BDS-2 (below
@@ -42,11 +47,11 @@
 
     # A missing constellation falls back to the default range (filtered by capability).
     @test G.search_prns((GPS = gps,), GalileoE1B()) == collect(1:36)
-    @test G.search_prns((Galileo = gal,), GPSL5I()) == G.broadcasting_prns(GPSL5I())
+    @test G.search_prns((Galileo = gal,), GPSL5I()) == G.GPS_L5_PRNS
 
     # `nothing` ⇒ constellation default, still capability-filtered.
     @test G.search_prns(nothing, GPSL1CA()) == collect(1:32)
-    @test G.search_prns(nothing, GPSL5I()) == G.broadcasting_prns(GPSL5I())
+    @test G.search_prns(nothing, GPSL5I()) == G.GPS_L5_PRNS
 
     # BeiDou's default is its whole 1:63 PRN space — a GPS-sized 1:32 default would
     # silently skip most of BDS-3 — and the BDS-3 signals narrow it to the MEO/IGSO PRNs.
@@ -62,4 +67,45 @@
 
     # `Dict` form is accepted too.
     @test G.search_prns(Dict(:GPS => gps, :Galileo => gal), GalileoE1B()) == gal
+
+    # A list for the signal itself wins over its constellation's and is searched as given,
+    # free of the GPS snapshot: the way to reach a PRN that carried L5 at capture time.
+    @test G.search_prns((GPS = gps, GPSL5I = [7, 19, 1]), GPSL5I()) == [7, 19, 1]
+    @test G.search_prns((GPS = gps, GPSL5I = [7, 19, 1]), GPSL1CA()) == gps
+    @test G.search_prns((GPS = gps, GPSL5I = [7, 19, 1]), GPSL2CM()) == l2c
+    @test G.search_prns((GPSL1CA = [2, 5],), GPSL1CA()) == [2, 5]
+    @test G.search_prns((GPSL1CA = [2, 5],), GPSL5I()) == G.GPS_L5_PRNS
+    @test G.search_prns(Dict(:GPSL2CM => [7, 2]), GPSL2CM()) == [7, 2]
+    @test G.search_prns((GPSL5I = Int[],), GPSL5I()) == Int[]
+
+    # A `CombinedSignal` is keyed by its group key (the pilot's id) or its data component's.
+    l5 = G.CombinedSignal(GPSL5Q(), GPSL5I())
+    @test G.signal_prn_keys(l5) == [:GPSL5Q, :GPSL5I]
+    @test G.signal_prn_keys(GPSL1CA()) == [:GPSL1CA]
+    @test G.search_prns((GPSL5Q = [2, 7],), l5) == [2, 7]
+    @test G.search_prns((GPSL5I = [2, 7],), l5) == [2, 7]
+    @test G.search_prns((GPS = [2, 7, 8],), l5) == [8]
+    @test_throws ArgumentError G.search_prns((GPSL5Q = [2], GPSL5I = [7]), l5)
+
+    # The ICD limit on BeiDou's BDS-3 signals holds for a signal's own list too.
+    @test G.search_prns((BeiDouB1C_D = [3, 20, 60],), BeiDouB1C_D()) == [20]
+    @test G.search_prns((BeiDouB2bI = 1:63,), BeiDouB2bI()) == collect(19:50)
+    b1c = G.CombinedSignal(BeiDouB1C_P(), BeiDouB1C_D())
+    @test G.search_prns((BeiDouB1C_P = [3, 20, 60],), b1c) == [20]
+
+    # Keys naming no constellation or signal being received warn, and only those.
+    signals = (GPSL1CA(), l5, GalileoE1B())
+    @test_logs G.warn_unused_prn_keys(nothing, signals)
+    @test_logs G.warn_unused_prn_keys(1:32, signals)
+    @test_logs G.warn_unused_prn_keys(
+        (GPS = gps, Galileo = gal, GPSL1CA = gps, GPSL5Q = [1], GPSL5I = [1], GalileoE1B = gal),
+        signals,
+    )
+    @test_logs (:warn, r"ignored") G.warn_unused_prn_keys((GPS = gps, GPSL5 = [7]), signals)
+    @test_logs (:warn, r"ignored") G.warn_unused_prn_keys(Dict(:BeiDou => 1:63), signals)
+    # A String key, as read from a config file, is pointed at the Symbol it needs to be.
+    string_keys = Dict("GPS" => gps)
+    @test_logs (:warn, r"must be Symbols") G.warn_unused_prn_keys(string_keys, signals)
+    plain = "prns keys that name no constellation or signal being received are ignored"
+    @test_logs (:warn, plain) G.warn_unused_prn_keys((GPSL5 = [7],), signals)
 end

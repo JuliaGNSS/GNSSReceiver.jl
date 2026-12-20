@@ -147,20 +147,24 @@ default_prns(::AbstractGNSSSignal) = 1:32
 default_prns(::AbstractGalileoSignal) = 1:36
 default_prns(::AbstractBeiDouSignal) = 1:63
 
-# PRNs that actually broadcast a given signal. The modernized GPS civil signals
-# live only on newer satellite blocks — L5 on Block IIF and III, L2C on Block
-# IIR-M, IIF and III — whereas L1 C/A (and every Galileo signal) is on the whole
-# constellation. Restricting acquisition to these PRNs avoids blind-searching
-# satellites that cannot carry the signal (the GPS L5 search drops from 32 PRNs to
-# ~20). `nothing` means "no restriction — search all requested PRNs".
+# PRNs that broadcast a given signal today. The modernized GPS civil signals live only on
+# newer satellite blocks — L5 on Block IIF and III, L2C on Block IIR-M, IIF and III —
+# whereas L1 C/A (and every Galileo signal) is on the whole constellation. Narrowing a
+# constellation-wide search to these PRNs avoids blind-searching satellites that cannot
+# carry the signal (the GPS L5 search drops from 32 PRNs to ~20). `nothing` means "no
+# restriction".
 #
 # The block membership is from the USCG NAVCEN constellation status (checked
 # October 2026); PRN↔satellite assignments change as satellites are launched and
-# retired, so this reflects the constellation at time of writing. Pass an explicit
-# `prns` list to override for a historical capture.
+# retired, so this reflects the constellation at time of writing and narrows only
+# constellation-wide PRNs (see `search_prns`).
 const GPS_L5_PRNS =
     [1, 3, 4, 6, 8, 9, 10, 11, 13, 14, 18, 20, 21, 23, 24, 25, 26, 27, 28, 30, 32]
 const GPS_L2C_PRNS = sort(union(GPS_L5_PRNS, [5, 7, 12, 15, 17, 29, 31]))
+
+current_prns(::AbstractGNSSSignal) = nothing
+current_prns(::Union{GPSL5I,GPSL5Q}) = GPS_L5_PRNS
+current_prns(::Union{GPSL2CM,GPSL2CL}) = GPS_L2C_PRNS
 
 # BeiDou splits the same way, and one generation further: B1I and B3I are carried by every
 # satellite BDS has flown, while B1C, B2a and B2b are BDS-3 signals broadcast by its MEO
@@ -172,34 +176,85 @@ const GPS_L2C_PRNS = sort(union(GPS_L5_PRNS, [5, 7, 12, 15, 17, 29, 31]))
 # defines them for PRN 6-58 only, and an all-zero GNSSSignals code column correlates to
 # nothing.
 #
-# B1I and B3I take the unrestricted default: this predicate answers "can a satellite at
-# this PRN carry this signal at all", not "is one live there now" — availability is the
-# tracking loops' business.
+# Unlike the GPS snapshot above, this follows from the ICD rather than from which
+# satellites happen to be up, so it never goes stale and applies to every list. B1I and
+# B3I take the unrestricted default: this predicate answers "can a satellite at this PRN
+# carry this signal at all", not "is one live there now" — availability is the tracking
+# loops' business.
 const BEIDOU_BDS3_MEO_IGSO_PRNS = 19:50
 
 broadcasting_prns(::AbstractGNSSSignal) = nothing
-broadcasting_prns(::Union{GPSL5I,GPSL5Q}) = GPS_L5_PRNS
-broadcasting_prns(::Union{GPSL2CM,GPSL2CL}) = GPS_L2C_PRNS
 broadcasting_prns(::Union{BeiDouB1C_D,BeiDouB1C_P,BeiDouB2aI,BeiDouB2aQ,BeiDouB2bI}) =
     BEIDOU_BDS3_MEO_IGSO_PRNS
 
-# The candidate PRNs the caller asked to search for `signal`. `prns` may be:
-#   * `nothing`                       ⇒ the constellation default (`default_prns`);
-#   * a per-GNSS `NamedTuple` / `Dict` keyed by GNSSSignals' `get_constellation_id`
-#     (`:GPS`, …), falling back to the default for a constellation not listed;
-#   * any other collection            ⇒ used for every signal.
-requested_prns(::Nothing, signal) = default_prns(signal)
-requested_prns(prns::Union{NamedTuple,AbstractDict}, signal) =
-    get(prns, get_constellation_id(signal), default_prns(signal))
-requested_prns(prns, signal) = prns
+# The keys a per-signal `prns` list may go by for `signal`, a plain signal or a
+# `CombinedSignal`: its group key (`signal_group_key`, the ranging signal's id, which
+# `sat_data` and `pvt.observations` are keyed by) and its data component's id.
+signal_prn_keys(signal) =
+    unique((signal_group_key(signal), get_signal_id(data_signal(signal))))
 
-# PRNs to actually acquire for `signal`: the requested candidates restricted to the
-# PRNs that broadcast the signal (request order preserved). Empty is legal — the
-# band simply has nothing to acquire for that signal.
+# The list given for `signal` itself, or `nothing` if there is none.
+signal_specific_prns(prns, signal) = nothing
+function signal_specific_prns(prns::Union{NamedTuple,AbstractDict}, signal)
+    keys = filter(key -> haskey(prns, key), signal_prn_keys(signal))
+    isempty(keys) && return nothing
+    length(keys) == 1 || throw(
+        ArgumentError(
+            "prns lists $(join(keys, " and ")) for the same signal; give only one",
+        ),
+    )
+    prns[only(keys)]
+end
+
+# The PRNs chosen for `signal`'s constellation. `prns` may be:
+#   * `nothing`                       ⇒ the constellation default (`default_prns`);
+#   * a `NamedTuple` / `Dict` keyed by GNSSSignals' `get_constellation_id` (`:GPS`, …),
+#     falling back to the default for a constellation not listed;
+#   * any other collection            ⇒ used for every signal.
+constellation_prns(::Nothing, signal) = default_prns(signal)
+constellation_prns(prns::Union{NamedTuple,AbstractDict}, signal) =
+    get(prns, get_constellation_id(signal), default_prns(signal))
+constellation_prns(prns, signal) = prns
+
+restrict_prns(prns, ::Nothing) = collect(prns)
+restrict_prns(prns, allowed) = intersect(prns, allowed)
+
+# PRNs to actually acquire for `signal`, a plain signal or a `CombinedSignal`: the list
+# given for the signal itself, or failing that its constellation's PRNs narrowed to the
+# satellites broadcasting the signal today (`current_prns`); either way restricted to the
+# PRNs that can carry the signal at all (`broadcasting_prns`), request order preserved.
+# Empty is legal — the band simply has nothing to acquire for that signal.
 function search_prns(prns, signal)
-    requested = requested_prns(prns, signal)
-    capable = broadcasting_prns(signal)
-    isnothing(capable) ? collect(requested) : intersect(requested, capable)
+    data = data_signal(signal)
+    specific = signal_specific_prns(prns, signal)
+    requested = if isnothing(specific)
+        restrict_prns(constellation_prns(prns, data), current_prns(data))
+    else
+        specific
+    end
+    restrict_prns(requested, broadcasting_prns(data))
+end
+
+# Warn about keys of a `NamedTuple` / `Dict` `prns` that name neither a constellation nor
+# a signal being received, since such a list would be silently ignored (a typo, say, or a
+# String key from a config file where a Symbol is needed).
+warn_unused_prn_keys(prns, signals) = nothing
+function warn_unused_prn_keys(prns::Union{NamedTuple,AbstractDict}, signals)
+    known = union(
+        map(signal -> get_constellation_id(data_signal(signal)), signals),
+        mapreduce(signal_prn_keys, vcat, signals; init = Symbol[]),
+    )
+    unused = setdiff(collect(keys(prns)), known)
+    isempty(unused) && return nothing
+    hint =
+        any(key -> key isa AbstractString, unused) ?
+        " (keys must be Symbols, e.g. `:GPS`, not `\"GPS\"`)" : ""
+    @warn(
+        "prns keys that name no constellation or signal being received are ignored" * hint,
+        unused,
+        known,
+    )
+    nothing
 end
 
 # The C/N₀ a satellite must hold for its code lock detector to keep it in lock, referred to

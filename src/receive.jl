@@ -332,8 +332,8 @@ function plan_band_acquisition(
             acq_signals,
             acq_doppler_resolutions,
         ) do signal, acq_signal, acq_doppler_resolution
-            # Per-GNSS candidate PRNs restricted to those that broadcast this signal.
-            signal_prns = collect(Int, search_prns(prns, data_signal(signal)))
+            # The PRNs to search for this signal (see `search_prns`).
+            signal_prns = collect(Int, search_prns(prns, signal))
             plan_acquire_groups(
                 acq_signal,
                 float(sampling_freq),
@@ -385,9 +385,12 @@ one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that prod
 at least every 1.5 `pvt_update_interval` while there is none. Acquisition (Acquisition's
 FM-DBZP search with CFAR detection) runs at most every `acquisition_interval`; its coherent
 length and Doppler resolution are derived per signal from the tracking loop pull-in range,
-and `prns` restricts the search (`nothing` ⇒ each constellation's default range, a
-per-GNSS `NamedTuple`/`Dict` keyed by `get_constellation_id`, or a plain collection applied
-to every signal). A satellite is declared locked from its CN0 — referred to a
+and `prns` restricts the search: `nothing` ⇒ each constellation's default range, a
+`NamedTuple`/`Dict` keyed by constellation (`:GPS`, …) and/or signal id (`:GPSL5Q`, …), or a
+plain collection applied to every signal. A signal's own list wins over its constellation's
+and is not narrowed to the satellites broadcasting GPS L5/L2C today (see
+[Restricting the PRN search](@ref)). A satellite is declared locked from its CN0 —
+referred to a
 one-code-period record, so an `N`-period record locks at `10·log10(N)` dB less — against
 `code_lock_cn0_threshold` (30 dB-Hz by default), and contributes to the PVT solution —
 recomputed every `pvt_update_interval` — after
@@ -454,10 +457,7 @@ function receive(
     num_ants::NumAnts{N} = NumAnts(1),
     intermediate_frequencies::Tuple = map(_ -> 0.0Hz, measurement_channels),
     acquisition_interval = 10s,
-    # PRNs to acquire. `nothing` ⇒ each constellation's default range; a per-GNSS
-    # `NamedTuple`/`Dict` keyed by `get_constellation_id` (`(GPS = …, Galileo = …)`);
-    # or a plain collection applied to every signal. Each signal's search is further
-    # restricted to the PRNs that broadcast its signal (see `broadcasting_prns`).
+    # PRNs to acquire, per constellation and/or per signal (see `search_prns`).
     prns = nothing,
     # Front-end full-scale, used only to auto-select and size the integer backend for
     # `Complex{Int16}` measurements; omit it to fall back to the float backend. Ignored for
@@ -534,6 +534,8 @@ function receive(
             calc_carrier_doppler_pull_in_range(SCALAR_TRACKING_LOOP, ranging_signal(signal))
         end
     end
+
+    warn_unused_prn_keys(prns, _flatten_signals(band_signals))
 
     # Per-band acquisition plans and buffer sizes (each band is validated as
     # single-band by `plan_band_acquisition`).
