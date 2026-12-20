@@ -1,5 +1,18 @@
 # Changelog
 
+# [7.1.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v7.0.0...v7.1.0) (2026-12-20)
+
+
+### Bug Fixes
+
+* **prn:** search a repeated PRN once ([ef5484d](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/ef5484d0c8614d3e1e657ae29badcc5e72116dd6))
+
+
+### Features
+
+* **prn:** accept PRN lists per signal, searched without the GPS L5/L2C snapshot ([298fef1](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/298fef13dedba775b57b4d1278ff407abc703ca4))
+* **prn:** narrow GPS L1C searches to the Block III satellites ([9c5f1eb](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/9c5f1ebda2fc98fcc1405f658ac561961c50ad27))
+
 # [7.0.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v6.1.1...v7.0.0) (2026-12-09)
 
 
