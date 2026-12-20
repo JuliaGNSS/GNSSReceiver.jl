@@ -148,21 +148,25 @@ default_prns(::AbstractGalileoSignal) = 1:36
 default_prns(::AbstractBeiDouSignal) = 1:63
 
 # PRNs that broadcast a given signal today. The modernized GPS civil signals live only on
-# newer satellite blocks — L5 on Block IIF and III, L2C on Block IIR-M, IIF and III —
-# whereas L1 C/A (and every Galileo signal) is on the whole constellation. Narrowing a
-# constellation-wide search to these PRNs avoids blind-searching satellites that cannot
-# carry the signal (the GPS L5 search drops from 32 PRNs to ~20). `nothing` means "no
-# restriction".
+# newer satellite blocks — L1C on Block III, L5 on Block IIF and III, L2C on Block IIR-M,
+# IIF and III — whereas L1 C/A (and every Galileo signal) is on the whole constellation.
+# Narrowing a constellation-wide search to these PRNs avoids blind-searching satellites
+# that cannot carry the signal (the GPS L5 search drops from 32 PRNs to ~20, L1C to ~10).
+# `nothing` means "no restriction".
 #
 # The block membership is from the USCG NAVCEN constellation status (checked
-# October 2026); PRN↔satellite assignments change as satellites are launched and
+# December 2026); PRN↔satellite assignments change as satellites are launched and
 # retired, so this reflects the constellation at time of writing and narrows only
 # constellation-wide PRNs (see `search_prns`).
-const GPS_L5_PRNS =
-    [1, 3, 4, 6, 8, 9, 10, 11, 13, 14, 18, 20, 21, 23, 24, 25, 26, 27, 28, 30, 32]
-const GPS_L2C_PRNS = sort(union(GPS_L5_PRNS, [5, 7, 12, 15, 17, 29, 31]))
+const GPS_BLOCK_III_PRNS = [1, 4, 11, 13, 14, 18, 20, 21, 23, 28]
+const GPS_BLOCK_IIF_PRNS = [3, 6, 8, 9, 10, 24, 25, 26, 27, 30, 32]
+const GPS_BLOCK_IIRM_PRNS = [5, 7, 12, 15, 17, 29, 31]
+const GPS_L1C_PRNS = GPS_BLOCK_III_PRNS
+const GPS_L5_PRNS = sort(union(GPS_L1C_PRNS, GPS_BLOCK_IIF_PRNS))
+const GPS_L2C_PRNS = sort(union(GPS_L5_PRNS, GPS_BLOCK_IIRM_PRNS))
 
 current_prns(::AbstractGNSSSignal) = nothing
+current_prns(::Union{GPSL1C_D,GPSL1C_P}) = GPS_L1C_PRNS
 current_prns(::Union{GPSL5I,GPSL5Q}) = GPS_L5_PRNS
 current_prns(::Union{GPSL2CM,GPSL2CL}) = GPS_L2C_PRNS
 

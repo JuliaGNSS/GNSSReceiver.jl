@@ -388,7 +388,7 @@ length and Doppler resolution are derived per signal from the tracking loop pull
 and `prns` restricts the search: `nothing` ⇒ each constellation's default range, a
 `NamedTuple`/`Dict` keyed by constellation (`:GPS`, …) and/or signal id (`:GPSL5Q`, …), or a
 plain collection applied to every signal. A signal's own list wins over its constellation's
-and is not narrowed to the satellites broadcasting GPS L5/L2C today (see
+and is not narrowed to the satellites broadcasting GPS L1C/L5/L2C today (see
 [Restricting the PRN search](@ref)). A satellite is declared locked from its CN0 —
 referred to a
 one-code-period record, so an `N`-period record locks at `10·log10(N)` dB less — against
