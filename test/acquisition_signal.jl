@@ -131,3 +131,15 @@ end
     @test only(plans.GalileoE5aI).prns == 1:36
     @test num_samples == get_num_samples(only(plans.GalileoE5aI))
 end
+
+@testset "A list given for the signal itself is searched as given" begin
+    # The same PRNs keyed by the signal rather than by GPS are not narrowed to today's L5
+    # satellites, so L5 plans exactly them.
+    G = GNSSReceiver
+    l5 = G.CombinedSignal(GPSL5Q(), GPSL5I())
+    for prns in ((GPSL5Q = [2, 5],), (GPS = [1], GPSL5I = [2, 5]))
+        _, plans, num_samples = G.plan_band_acquisition((l5,), 20e6Hz, (250Hz,); prns)
+        @test sort(collect(G.searched_prns(plans.GPSL5Q))) == [2, 5]
+        @test num_samples > 0
+    end
+end
