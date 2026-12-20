@@ -132,6 +132,13 @@ end
     @test num_samples == get_num_samples(only(plans.GalileoE5aI))
 end
 
+@testset "An acquisition plan searches a repeated PRN once" begin
+    # Two detections of one satellite in a pass would key two states by its PRN.
+    G = GNSSReceiver
+    _, plans, _ = G.plan_band_acquisition((GPSL1CA(),), 4e6Hz, (250Hz,); prns = [1, 1, 7])
+    @test G.searched_prns(plans.GPSL1CA) == [1, 7]
+end
+
 @testset "A list given for the signal itself is searched as given" begin
     # The same PRNs keyed by the signal rather than by GPS are not narrowed to today's L5
     # satellites, so L5 plans exactly them.

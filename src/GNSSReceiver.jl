@@ -220,14 +220,16 @@ constellation_prns(prns::Union{NamedTuple,AbstractDict}, signal) =
     get(prns, get_constellation_id(signal), default_prns(signal))
 constellation_prns(prns, signal) = prns
 
-restrict_prns(prns, ::Nothing) = collect(prns)
+# Both drop repeated PRNs: acquisition would search a repeated PRN once per repeat, and
+# detecting a satellite twice in one pass would key two states by its PRN.
+restrict_prns(prns, ::Nothing) = unique(prns)
 restrict_prns(prns, allowed) = intersect(prns, allowed)
 
 # PRNs to actually acquire for `signal`, a plain signal or a `CombinedSignal`: the list
 # given for the signal itself, or failing that its constellation's PRNs narrowed to the
 # satellites broadcasting the signal today (`current_prns`); either way restricted to the
-# PRNs that can carry the signal at all (`broadcasting_prns`), request order preserved.
-# Empty is legal — the band simply has nothing to acquire for that signal.
+# PRNs that can carry the signal at all (`broadcasting_prns`), each once and in request
+# order. Empty is legal — the band simply has nothing to acquire for that signal.
 function search_prns(prns, signal)
     data = data_signal(signal)
     specific = signal_specific_prns(prns, signal)
