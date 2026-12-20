@@ -116,4 +116,13 @@
     @test_logs (:warn, r"must be Symbols") G.warn_unused_prn_keys(string_keys, signals)
     plain = "prns keys that name no constellation or signal being received are ignored"
     @test_logs (:warn, plain) G.warn_unused_prn_keys((GPSL5 = [7],), signals)
+
+    # A repeated PRN is searched once, whichever way it is given and whatever restricts it.
+    @test G.search_prns([7, 1, 7, 1], GPSL1CA()) == [7, 1]
+    @test G.search_prns((GPS = [7, 1, 7],), GPSL1CA()) == [7, 1]
+    @test G.search_prns((GPS = [8, 1, 8],), GPSL5I()) == [8, 1]
+    @test G.search_prns((GPSL5I = [7, 1, 7],), GPSL5I()) == [7, 1]
+    @test G.search_prns((Galileo = 3:5, GalileoE1B = [4, 4]), GalileoE1B()) == [4]
+    @test G.search_prns((BeiDouB1C_D = [20, 3, 20],), BeiDouB1C_D()) == [20]
+    @test G.search_prns(Dict(:BeiDou => [5, 5]), BeiDouB1I()) == [5]
 end
