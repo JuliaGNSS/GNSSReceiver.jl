@@ -78,10 +78,11 @@ data_channel = receive(
 ```
 
 A plain collection is applied to every signal, and `nothing` uses each constellation's
-default range — GPS 1:32, Galileo 1:36, BeiDou 1:63. For GPS L5 and L2C, a constellation's
-PRNs (default or listed) are further narrowed to the satellites that broadcast the signal
-— the Block IIF/III (L5) and IIR-M/IIF/III (L2C) satellites as of October 2026 — so the
-list above searches L1 C/A on PRN 1, 8 and 30 but only L5 on those of them that carry it.
+default range — GPS 1:32, Galileo 1:36, BeiDou 1:63. For GPS L1C, L5 and L2C, a
+constellation's PRNs (default or listed) are further narrowed to the satellites that
+broadcast the signal — the Block III (L1C), IIF/III (L5) and IIR-M/IIF/III (L2C) satellites
+as of December 2026 — so the list above searches L1 C/A on PRN 1, 8 and 30 but L1C only on
+PRN 1.
 
 To search a signal on exactly the PRNs you choose, key a list by the signal instead (its
 `get_signal_id`; for a `CombinedSignal`, its pilot's or its data component's). A signal's

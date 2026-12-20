@@ -11,6 +11,10 @@
     @test G.current_prns(GalileoE6B()) === nothing
     @test !isnothing(G.current_prns(GPSL5I()))
     @test issubset(G.current_prns(GPSL5I()), G.current_prns(GPSL2CM()))
+    # L1C is on Block III only, a subset of the L5 satellites.
+    @test G.current_prns(GPSL1C_D()) == G.current_prns(GPSL1C_P()) == G.GPS_L1C_PRNS
+    @test issubset(G.GPS_L1C_PRNS, G.GPS_L5_PRNS)
+    @test length(G.GPS_L1C_PRNS) < length(G.GPS_L5_PRNS) < length(G.GPS_L2C_PRNS)
     for signal in (GPSL1CA(), GPSL5I(), GPSL5Q(), GPSL2CM(), GPSL2CL(), GalileoE1B())
         @test G.broadcasting_prns(signal) === nothing
     end
@@ -41,6 +45,10 @@
     l2c = G.search_prns(prns, GPSL2CM())
     @test l2c == [1, 4, 7, 8, 9, 11, 13, 17, 18, 28, 30]
     @test issubset(l5, l2c)
+    # L1C keeps only the Block III PRNs 1, 4, 11, 13, 18 and 28.
+    @test G.search_prns(prns, GPSL1C_D()) == [1, 4, 11, 13, 18, 28]
+    @test G.search_prns(nothing, GPSL1C_P()) == G.GPS_L1C_PRNS
+    @test G.search_prns((GPSL1C_D = [2, 4],), GPSL1C_D()) == [2, 4]
     # Galileo lists apply unchanged to both Galileo signals.
     @test G.search_prns(prns, GalileoE1B()) == gal
     @test G.search_prns(prns, GalileoE5aI()) == gal
