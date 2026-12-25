@@ -53,7 +53,7 @@ using TrackingLoops:
 
 using Unitful: m, s, ms, Hz, dBHz, dB, °, uconvert, NoUnits
 
-# Lock-free channel primitives and SoapySDR device streaming come from their own packages.
+# Sample channel primitives and SoapySDR device streaming come from their own packages.
 # The SDR streaming (`stream_data` / `SDRChannelConfig`) comes from SignalChannels' SoapySDR
 # extension, which `using SoapySDR` above loads. RINEX 3.05 file formatting lives in its own
 # receiver-agnostic package, and so does the mapping of GNSSDecoder's messages and
@@ -96,7 +96,6 @@ using RINEXParser:
 using PositionVelocityTime: SPEED_OF_LIGHT
 using GNSSSignals: SECONDS_PER_WEEK
 
-using PipeChannels: PipeChannel
 using SignalChannels:
     SignalChannel,
     SDRChannelConfig,
