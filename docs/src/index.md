@@ -14,7 +14,7 @@ a terminal GUI, persist to disk, or post-process in Julia.
 
 ## Features
 
-- End-to-end **acquire → track → decode → PVT** pipeline over a lock-free sample channel.
+- End-to-end **acquire → track → decode → PVT** pipeline over a buffered sample channel.
 - **Multi-constellation, multi-band**: GPS (L1 C/A, L1C, L2C, L5), Galileo (E1, E5a,
   E5b, E6-B) and BeiDou (B1I, B3I, B1C, B2a, B2b), on their GPST/GST/BDT time systems.
   Pass a tuple of signals that share one RF band to
