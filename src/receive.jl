@@ -376,8 +376,8 @@ decoded, and all are fused into a single multi-GNSS PVT solution. The multi-band
 takes a tuple of measurement channels (one per RF band), a tuple of per-band signal groups
 and a tuple of `intermediate_frequencies`, all aligned band-by-band, and fuses every band
 into one solution with per-constellation clock biases and per-band inter-frequency biases.
-The band channels must deliver equal-length frames from one shared time base (e.g. a single
-capture split by front-end channel) so one frame per band stays aligned each step. The
+The band channels must deliver equal-length chunks from one shared time base (e.g. a single
+capture split by front-end channel) so one chunk per band stays aligned each step. The
 number of antenna channels in each `SignalChannel` must equal `N` in `num_ants`.
 
 `receive` is done with a chunk before it takes the next one from the same channel, so the
@@ -595,7 +595,7 @@ function receive(
         )
     end
 
-    # `state` and `last_output` are updated every frame. Captured in a reassigned
+    # `state` and `last_output` are updated every chunk. Captured in a reassigned
     # closure variable Julia would lower each to an untyped `Core.Box`, making every
     # field access dynamic; a typed `Ref` captured once (only its contents change)
     # keeps the loop type-stable.
@@ -604,7 +604,7 @@ function receive(
     Base.errormonitor(
         Threads.@spawn try
             while true
-                # Take one frame from each band in lock-step; a closed stream ends
+                # Take one chunk from each band in lock-step; a closed stream ends
                 # the run (`InvalidStateException` from an exhausted, closed channel).
                 # Producers may overwrite a chunk once the next one is taken, so nothing
                 # that outlives this iteration may refer to `measurements`: `process`
@@ -633,13 +633,13 @@ function receive(
                     enable_tropospheric_correction,
                     approximate_year,
                 )
-                # RINEX runs on every frame, not on the emission cadence below: the
-                # continuous carrier phase is accumulated frame by frame (that is what keeps
-                # its cycle count exact), and the logger decides for itself which frames
+                # RINEX runs on every chunk, not on the emission cadence below: the
+                # continuous carrier phase is accumulated chunk by chunk (that is what keeps
+                # its cycle count exact), and the logger decides for itself which chunks
                 # become observation epochs.
                 isnothing(rinex_logger) || log_rinex!(rinex_logger, state_ref[])
-                # Emit once per navigation solution rather than every frame: running
-                # `extract` and pushing every raw frame would allocate at the frame rate
+                # Emit once per navigation solution rather than every chunk: running
+                # `extract` and pushing every raw chunk would allocate at the chunk rate
                 # (~kHz), far more often than consumers — GUI, PVT solve, logger,
                 # `save_data` — need it.
                 state = state_ref[]

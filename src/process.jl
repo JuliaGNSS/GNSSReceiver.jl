@@ -1,4 +1,4 @@
-# Acquire / reacquire the constellations of ONE band from its own sample frame,
+# Acquire / reacquire the constellations of ONE band from its own sample chunk,
 # threading the receiver-wide `TrackState`. Only acquisition is per-band (each
 # band buffers its own RF stream); tracking, decoding and PVT run once across all
 # bands in `process`. `receiver_sat_states`, `acquisition_buffer` and
@@ -22,11 +22,11 @@ function acquire_band(
 
     # Only fill the acquisition buffer when acquisition could plausibly fire —
     # the periodic interval has elapsed, or some satellite qualifies for
-    # reacquisition. This avoids a memcpy on every steady-state frame. A frame
+    # reacquisition. This avoids a memcpy on every steady-state chunk. A chunk
     # that skips buffering empties the buffer instead (an O(1) length reset):
-    # whatever it held is no longer contiguous with the next pushed frame, and
+    # whatever it held is no longer contiguous with the next pushed chunk, and
     # both `acquire!`'s coherent integration and `correct_code_phases` require
-    # the buffered window to be gap-free and to end at the current frame.
+    # the buffered window to be gap-free and to end at the current chunk.
     needs_buffering =
         runtime - last_time_acquisition_ran >= acquisition_interval ||
         any(sat_state_dict -> any(should_reacquire, sat_state_dict), values(receiver_sat_states))
@@ -43,7 +43,7 @@ function acquire_band(
     # Acquire / reacquire per constellation, threading the shared TrackState.
     # A type-stable fold over the signals tuple keeps `receiver_sat_states`
     # concretely typed; a plain loop collecting into a Vector{Any} would box the
-    # per-signal dicts and make the whole per-frame path type-unstable.
+    # per-signal dicts and make the whole per-chunk path type-unstable.
     # `receiver_sat_states` and `acq_plans` are this band's per-group slices, already
     # ordered to match `signals` by the caller (`_acquire_all_bands` selects them by
     # `map(signal_group_key, signals)`), so their `values` zip positionally with
@@ -136,7 +136,7 @@ end
 
 # Run `_acquire_all_bands` only when it can change something — a periodic scan
 # is due on some band, or a satellite qualifies for reacquisition — since on a
-# steady-state frame its per-band buffer resets and NamedTuple merges would
+# steady-state chunk its per-band buffer resets and NamedTuple merges would
 # allocate for a no-op. When skipping, any buffer still holding samples is
 # emptied so the next scan's coherent window stays gap-free. Returns the same
 # four values (`track_state`, per-group satellite states, per-band acquisition
@@ -226,7 +226,7 @@ function process(
     enable_tropospheric_correction = true,
     approximate_year::Integer = year(now(UTC)),
 ) where {N}
-    # A single-antenna band delivers an N×1 frame; `Tracking` wants a plain vector
+    # A single-antenna band delivers an N×1 chunk; `Tracking` wants a plain vector
     # for one antenna and the matrix (rows = samples) for an array.
     meas = map(m -> N == 1 ? vec(m) : m, measurements)
     # `band_keys` are exactly the acquisition-buffer NamedTuple's keys (both derive from
@@ -236,7 +236,7 @@ function process(
     all_signals = _flatten_signals(band_signals)
 
     runtime = receiver_state.runtime
-    # All bands advance from equal-length frames of the same time base, so they
+    # All bands advance from equal-length chunks of the same time base, so they
     # share one runtime and signal duration.
     signal_duration = size(first(meas), 1) / sampling_freq
 
@@ -494,7 +494,7 @@ function update_all_receiver_sat_states(
     # signal, the navigation bits decoded from the data signal.
     #
     # The inner in-place `map!` reuses each group's dictionary storage instead of
-    # allocating a fresh one every frame (the keys are unchanged; only the
+    # allocating a fresh one every chunk (the keys are unchanged; only the
     # `ReceiverSatState` values update). Safe because the emitted `sat_data` copies the
     # values it needs, so no consumer holds a reference into this dictionary.
     new_vals = map(signals) do signal
@@ -668,7 +668,7 @@ end
 
 # Type-stable fold over the constellations: threads the shared TrackState and
 # collects each signal's updated ReceiverSatState dict into a concrete tuple.
-# `invariant_acq_args` bundles the invariant per-frame arguments (splatted into
+# `invariant_acq_args` bundles the invariant per-chunk arguments (splatted into
 # `acquire_satellites`). Recursion over the concrete `signals`/`sat_state_dicts`/`acq_plans`
 # tuples unrolls at compile time, so no `Any` boxing.
 @inline _acquire_all_signals(
@@ -767,7 +767,7 @@ searched_prns(acq_plan) =
     reduce(vcat, map(plan -> collect(plan.prns), acquisition_plans(acq_plan)); init = Int[])
 
 # One acquisition pass over `prns` on the buffered window, merged back into the
-# receiver: acquire, advance the detected code phases to the current frame, then
+# receiver: acquire, advance the detected code phases to the current chunk, then
 # update the tracking and satellite states. Shared by the periodic scan and fast
 # reacquisition, which differ only in how they select `prns` and what they do
 # with the returned `acquired_prns`. Each of the group's plans searches the PRNs among
@@ -863,12 +863,12 @@ function acquire_with_plan(
 end
 
 # Advance the acquired code phase from the start of the acquisition buffer to the
-# start of the current frame, where `track` will pick these satellites up. The
+# start of the current chunk, where `track` will pick these satellites up. The
 # offset is purely the buffer geometry — the number of buffered samples ahead of
-# the current frame — computed as `current_length - num_samples` (the current
-# frame is the most recent `num_samples` samples in the buffer). Deriving it from
+# the current chunk — computed as `current_length - num_samples` (the current
+# chunk is the most recent `num_samples` samples in the buffer). Deriving it from
 # a running processed-sample counter instead would drift: with the
-# `needs_buffering` optimisation, frames skipped from the buffer make the buffer's
+# `needs_buffering` optimisation, chunks skipped from the buffer make the buffer's
 # sample counter fall behind the processed count, over-estimating the gap.
 function correct_code_phases(acq_res, acquisition_buffer, num_samples)
     offset = acquisition_buffer.current_length - num_samples
@@ -895,12 +895,12 @@ function advance_code_phase(acq_res::Acquisition.AcquisitionResults, num_samples
 end
 
 # Fast per-satellite reacquisition with a *bounded* attempt rate (quadratic
-# back-off). `time_out_of_lock` grows every frame a sat is unlocked;
+# back-off). `time_out_of_lock` grows every chunk a sat is unlocked;
 # `num_unsuccessful_reacquisition` (`n`) grows by one per failed fast attempt
 # (see `try_to_reacquire_lost_satellites`). Fire the (n+1)-th attempt only once
 # `time_out_of_lock` has reached the n-th back-off step, so attempts land at
-# ~0.2, 0.8, 1.8, 3.2 s … out of lock — never every frame. The bound matters: an
-# unthrottled full-grid `acquire!` per frame is prohibitively expensive at high
+# ~0.2, 0.8, 1.8, 3.2 s … out of lock — never every chunk. The bound matters: an
+# unthrottled full-grid `acquire!` per chunk is prohibitively expensive at high
 # sampling rates on churny urban signal. The optimistic lock detector bounds the
 # rate further — a re-detected sat is `is_in_lock` for its detector's warm-up, so
 # `time_out_of_lock` stays 0 and no new attempt fires while it is converging. That
