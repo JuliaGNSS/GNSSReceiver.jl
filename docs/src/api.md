@@ -22,8 +22,18 @@ CombinedSignal
 
 ```@docs
 read_files
+read_multiband_files
 read_uint8_iq_file
 gnss_write_to_file
+```
+
+The three readers come from [SignalChannels](https://github.com/JuliaGNSS/SignalChannels.jl)
+and are re-exported. They take their chunks from its buffer pool, which is safe for a channel
+that goes straight to [`receive`](@ref). Pass `reuse_buffers = false` if you keep chunks.
+
+```@docs
+SignalChannels.BufferPool
+SignalChannels.next_buffer!
 ```
 
 The lower-level `write_to_file` (write raw samples straight to disk) is re-exported from

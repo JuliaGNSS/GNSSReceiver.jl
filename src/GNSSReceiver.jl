@@ -53,7 +53,8 @@ using TrackingLoops:
 
 using Unitful: m, s, ms, Hz, dBHz, dB, °, uconvert, NoUnits
 
-# Sample channel primitives and SoapySDR device streaming come from their own packages.
+# Sample channel primitives, the readers for recorded files (re-exported below) and SoapySDR
+# device streaming come from their own packages.
 # The SDR streaming (`stream_data` / `SDRChannelConfig`) comes from SignalChannels' SoapySDR
 # extension, which `using SoapySDR` above loads. RINEX 3.05 file formatting lives in its own
 # receiver-agnostic package, and so does the mapping of GNSSDecoder's messages and
@@ -97,10 +98,14 @@ using PositionVelocityTime: SPEED_OF_LIGHT
 using GNSSSignals: SECONDS_PER_WEEK
 
 using SignalChannels:
+    SignalChannels,
     SignalChannel,
     SDRChannelConfig,
     consume_channel,
     num_antenna_channels,
+    read_files,
+    read_multiband_files,
+    read_uint8_iq_file,
     spawn_signal_channel_thread,
     stream_data,
     write_to_file
@@ -111,6 +116,7 @@ export ReceiverState,
     NumAnts,
     CombinedSignal,
     read_files,
+    read_multiband_files,
     read_uint8_iq_file,
     save_data,
     collect_data,
@@ -719,7 +725,6 @@ function ReceiverState(
     ReceiverState((signals,), buffers; kwargs...)
 end
 
-include("read_file.jl")
 # RINEX output. In dependency order: each file uses the types of the ones above it.
 include("rinex/time.jl")
 include("rinex/config.jl")

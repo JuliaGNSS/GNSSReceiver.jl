@@ -380,6 +380,9 @@ The band channels must deliver equal-length frames from one shared time base (e.
 capture split by front-end channel) so one frame per band stays aligned each step. The
 number of antenna channels in each `SignalChannel` must equal `N` in `num_ants`.
 
+`receive` is done with a chunk before it takes the next one from the same channel, so the
+producer may reuse its buffers, as [`read_files`](@ref) and the other file readers do.
+
 Sampled at `sampling_freq`, each chunk is processed by [`process`](@ref) in a spawned task;
 one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that produced it, and
 at least every 1.5 `pvt_update_interval` while there is none. Acquisition (Acquisition's
@@ -603,6 +606,10 @@ function receive(
             while true
                 # Take one frame from each band in lock-step; a closed stream ends
                 # the run (`InvalidStateException` from an exhausted, closed channel).
+                # Producers may overwrite a chunk once the next one is taken, so nothing
+                # that outlives this iteration may refer to `measurements`: `process`
+                # copies what acquisition needs into its `SampleBuffer`s, and both
+                # `acquire!` and `track!` have finished when it returns.
                 measurements = try
                     map(take!, measurement_channels)
                 catch e

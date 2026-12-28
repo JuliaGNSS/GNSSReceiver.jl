@@ -14,8 +14,18 @@ end
 makedocs(
     sitename = "GNSSReceiver.jl",
     # `gui` is defined in the `Dashboard` submodule (which keeps the Tachikoma namespace out
-    # of `GNSSReceiver`) and re-imported into the parent, so list both.
-    modules = [GNSSReceiver, GNSSReceiver.Dashboard],
+    # of `GNSSReceiver`) and re-imported into the parent, so list both. The file readers are
+    # re-exported from SignalChannels, whose docstrings are only found if it is listed too.
+    modules = [GNSSReceiver, GNSSReceiver.Dashboard, GNSSReceiver.SignalChannels],
+    # The API reference shows only the part of SignalChannels that matters here.
+    checkdocs_ignored_modules = [GNSSReceiver.SignalChannels],
+    # An installed package is no Git repository, so say where its source links should point.
+    remotes = Dict(
+        pkgdir(GNSSReceiver.SignalChannels) => (
+            Remotes.GitHub("JuliaGNSS", "SignalChannels.jl"),
+            "v$(pkgversion(GNSSReceiver.SignalChannels))",
+        ),
+    ),
     authors = "JuliaGNSS",
     format = Documenter.HTML(
         prettyurls = get(ENV, "CI", nothing) == "true",
@@ -32,8 +42,8 @@ makedocs(
         "API Reference" => "api.md",
     ],
     checkdocs = :exports,
-    # `write_to_file` is re-exported from SignalChannels, so its docstring lives in
-    # another module; tolerate that (and any other missing-docs) as a warning.
+    # `write_to_file` is re-exported from SignalChannels too, but `api.md` only links to its
+    # documentation there; tolerate that (and any other missing-docs) as a warning.
     warnonly = [:missing_docs],
 )
 

@@ -47,6 +47,9 @@ list lives in the [`receive` docstring](@ref receive) at the bottom of the page.
   )
   ```
 
+  For recordings, [`read_multiband_files`](@ref) returns such a tuple of channels, see
+  [Reading several bands](@ref "4. Reading several bands").
+
 A [`CombinedSignal`](@ref)`(pilot, data)` tracks the dataless pilot (which the loops range
 on) and the data component (whose navigation message is decoded) together in one group.
 
@@ -109,7 +112,8 @@ constellation or signal being received is ignored with a warning.
 The correlator backend is auto-selected from the sample element type: `Complex{Int16}`
 recordings use Tracking's fast integer downconvert-and-correlator (which needs `max_sample_amplitude`),
 and every other element type uses the float `CPUDownconvertAndCorrelator(; threaded = true)`. You can
-therefore either pass `Complex{Int16}` samples with `max_sample_amplitude`, or read integer recordings
+therefore either pass `Complex{Int16}` samples with `max_sample_amplitude` (for
+[`read_uint8_iq_file`](@ref) that is its `center`, 128 by default), or read integer recordings
 as `ComplexF32` (`read_uint8_iq_file(...; center = 127.5, type = ComplexF32)`) to use the
 float backend with no full-scale value. See [Getting Started](@ref).
 
