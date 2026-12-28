@@ -32,7 +32,7 @@ using JLD2: load
 using Unitful: Hz, dBHz, ms
 
 include("aqua.jl")
-include("read_file.jl")
+include("file_readers.jl")
 include("beamformer.jl")
 include("lock_detector.jl")
 include("acquisition_signal.jl")
