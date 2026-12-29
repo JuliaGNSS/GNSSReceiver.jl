@@ -9,7 +9,7 @@ against a reference station, or archive.
 RINEX output is **off by default**. Switch it on with the `write_rinex` keyword:
 
 ```julia
-receive(measurement_channel, GPSL1CA(), sampling_freq; write_rinex = true)
+receive(sample_channel, GPSL1CA(), sampling_freq; write_rinex = true)
 ```
 
 which writes a pair of files named by the RINEX long filename convention into the working
@@ -19,7 +19,7 @@ the name says about the site, the epoch interval and the header metadata:
 
 ```julia
 receive(
-    measurement_channel,
+    sample_channel,
     GPSL1CA(),
     sampling_freq;
     write_rinex = RinexConfig(;

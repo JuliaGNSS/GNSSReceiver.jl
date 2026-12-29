@@ -307,7 +307,7 @@ end
 # Materialise the 1 s of `Complex{Int16}` chunks once as (CHUNK × 1) matrices.
 const RECEIVE_CHUNKS = [reshape(c, CHUNK, 1) for c in STAGES_INT16.acq_chunks]
 
-function make_measurement_channel(chunks)
+function make_sample_channel(chunks)
     GNSSReceiver.SignalChannel{Complex{Int16},1}(CHUNK) do ch
         for c in chunks
             put!(ch, c)
@@ -316,11 +316,11 @@ function make_measurement_channel(chunks)
 end
 
 function run_receive_cold_start(chunks, dc)
-    measurement_channel = make_measurement_channel(chunks)
+    sample_channel = make_sample_channel(chunks)
     # dc === nothing → let `receive` auto-select (threaded); otherwise force it.
     dc_kw = dc === nothing ? (;) : (; downconvert_and_correlator = dc)
     data_channel = receive(
-        measurement_channel,
+        sample_channel,
         SIGNAL,
         SAMPLING_FREQ;
         num_ants = NumAnts(1),

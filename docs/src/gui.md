@@ -71,7 +71,7 @@ down-samples the per-chunk stream to a human refresh rate:
 ```julia
 using GNSSReceiver, GNSSSignals, Unitful
 
-measurement_channel = read_uint8_iq_file(
+sample_channel = read_uint8_iq_file(
     "RTLSDR_Bands-L1.uint8",
     Int(upreferred(2.048e6u"Hz" * 4u"ms"));
     center = 127.5,
@@ -79,7 +79,7 @@ measurement_channel = read_uint8_iq_file(
     sampling_frequency = 2.048e6u"Hz",   # replay in real time for a watchable dashboard
 )
 data_channel = receive(
-    measurement_channel, GPSL1CA(), 2.048e6u"Hz";
+    sample_channel, GPSL1CA(), 2.048e6u"Hz";
     approximate_year = 2017,   # this recording is from 2017 (GPS week rollover)
 )
 

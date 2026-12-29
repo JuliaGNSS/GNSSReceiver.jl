@@ -18,7 +18,7 @@ a terminal GUI, persist to disk, or post-process in Julia.
 - **Multi-constellation, multi-band**: GPS (L1 C/A, L1C, L2C, L5), Galileo (E1, E5a,
   E5b, E6-B) and BeiDou (B1I, B3I, B1C, B2a, B2b), on their GPST/GST/BDT time systems.
   Pass a tuple of signals that share one RF band to
-  fuse them (e.g. `(GPSL1CA(), GalileoE1B())`), or a tuple of measurement channels and
+  fuse them (e.g. `(GPSL1CA(), GalileoE1B())`), or a tuple of sample channels and
   signal groups to fuse several bands into one solution with per-constellation clock
   biases and per-band inter-frequency biases.
 - Pilot + data **combined tracking** via [`CombinedSignal`](@ref): range on the dataless

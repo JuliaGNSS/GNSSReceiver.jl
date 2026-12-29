@@ -15,13 +15,13 @@ replica, which correlates at low sampling frequencies; the full CBOC signal,
 
 ## The pipeline in one picture
 
-At the centre of the package is [`receive`](@ref). It consumes a *measurement channel* —
+At the centre of the package is [`receive`](@ref). It consumes a *sample channel* —
 a buffered channel of sample matrices (one column per antenna) — and returns a *data
 channel* of [`ReceiverDataOfInterest`](@ref GNSSReceiver.ReceiverDataOfInterest)
 snapshots, one per processed chunk:
 
 ```
-measurement channel ──▶ receive(...) ──▶ data channel ──┬─▶ get_gui_data_channel ─▶ gui
+     sample channel ──▶ receive(...) ──▶ data channel ──┬─▶ get_gui_data_channel ─▶ gui
    (raw samples)                    (PVT + per-sat CN0)  ├─▶ save_data   (to a JLD2 file)
                                                          └─▶ collect_data (to a Vector)
 ```
@@ -93,10 +93,10 @@ files = map(i -> "antenna$i.dat", 1:4)     # one file per antenna channel
 # sensible default.
 num_samples = Int(upreferred(sampling_freq * 4ms))
 
-measurement_channel = read_files(files, num_samples; type = ComplexF32)
+sample_channel = read_files(files, num_samples; type = ComplexF32)
 
 data_channel = receive(
-    measurement_channel,
+    sample_channel,
     signal,
     sampling_freq;
     num_ants = NumAnts(4),
@@ -117,8 +117,8 @@ GNSSReceiver.gui(gui_channel)      # watch the GUI update live
     The file readers cycle through a fixed set of matrices instead of allocating one per
     chunk, which is noticeably faster on wideband recordings. This is safe here because
     [`receive`](@ref) is done with a chunk before it takes the next one. Pass
-    `reuse_buffers = false` if you `collect` or `tee` the measurement channel, or keep its
-    chunks in any other way: they would be overwritten.
+    `reuse_buffers = false` if you `collect` or `tee` the sample channel, or keep its chunks
+    in any other way: they would be overwritten.
 
 ## 3. Reading a raw 8-bit offset-binary recording
 
@@ -134,10 +134,10 @@ using GNSSReceiver, GNSSSignals, Unitful
 sampling_freq = 2.048e6u"Hz"
 num_samples = Int(upreferred(sampling_freq * 4u"ms"))
 
-measurement_channel =
+sample_channel =
     read_uint8_iq_file("RTLSDR_Bands-L1.uint8", num_samples; center = 127.5, type = ComplexF32)
 
-data_channel = receive(measurement_channel, GPSL1CA(), sampling_freq)
+data_channel = receive(sample_channel, GPSL1CA(), sampling_freq)
 
 results = collect_data(data_channel)   # gather the whole run for analysis
 ```
@@ -151,12 +151,12 @@ plots a real fix.
 
 ## 4. Reading several bands
 
-[`read_multiband_files`](@ref) returns one measurement channel per band, aligned in time, which
+[`read_multiband_files`](@ref) returns one sample channel per band, aligned in time, which
 go straight into the multi-band method of [`receive`](@ref). If each band has a file of its
 own, pass the files in the order of the bands:
 
 ```julia
-measurement_channels = read_multiband_files(["l1.dat", "l5.dat"], num_samples)
+sample_channels = read_multiband_files(["l1.dat", "l5.dat"], num_samples)
 ```
 
 Some front ends interleave the bands in one file instead. That file is read in a single pass,
@@ -194,7 +194,7 @@ end
 sampling_freq = 79.5e6u"Hz"
 num_samples = Int(upreferred(sampling_freq * 4u"ms"))
 
-measurement_channels = read_multiband_files(
+sample_channels = read_multiband_files(
     "ntlab.bin",
     num_samples;
     num_bands = 2,
@@ -202,7 +202,7 @@ measurement_channels = read_multiband_files(
 )
 
 data_channel = receive(
-    measurement_channels,
+    sample_channels,
     ((GPSL1CA(), GalileoE1B()), (GPSL5I(), GalileoE5aI())),
     sampling_freq;
     # Real samples hold every signal at both signs of its intermediate frequency. This front
@@ -216,5 +216,5 @@ results = collect_data(data_channel)
 ```
 
 If you consume the channels yourself, take from all of them in turn, e.g. with
-`for (l1, l5) in zip(measurement_channels...)`. One task fills them all, so draining one
+`for (l1, l5) in zip(sample_channels...)`. One task fills them all, so draining one
 channel before the other blocks once the other's buffer is full.

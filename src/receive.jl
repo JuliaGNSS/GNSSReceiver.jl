@@ -289,7 +289,7 @@ default_downconvert_and_correlator(::Type, max_sample_amplitude) =
     CPUDownconvertAndCorrelator(; threaded = true)
 function default_downconvert_and_correlator(::Type{Complex{Int16}}, max_sample_amplitude)
     if max_sample_amplitude === nothing
-        @info "`Complex{Int16}` measurements without `max_sample_amplitude`: using the " *
+        @info "`Complex{Int16}` samples without `max_sample_amplitude`: using the " *
               "float CPU downconvert-and-correlator. Pass `max_sample_amplitude` (the " *
               "front-end full-scale, e.g. `2^11` for a 12-bit ADC) to use Tracking's " *
               "faster integer backend."
@@ -364,16 +364,16 @@ should_emit(state, previous_state, last_output, pvt_update_interval) =
     state.runtime - last_output >= 3 * pvt_update_interval / 2
 
 """
-    receive(measurement_channel, signals, sampling_freq; num_ants = NumAnts(1), kwargs...)
-    receive(measurement_channels::Tuple, signals_per_band::Tuple, sampling_freq; kwargs...)
+    receive(sample_channel, signals, sampling_freq; num_ants = NumAnts(1), kwargs...)
+    receive(sample_channels::Tuple, signals_per_band::Tuple, sampling_freq; kwargs...)
 
 Run the full acquire → track → decode → PVT pipeline over the samples arriving on
-`measurement_channel` and return a channel of per-chunk [`ReceiverDataOfInterest`](@ref).
+`sample_channel` and return a channel of per-chunk [`ReceiverDataOfInterest`](@ref).
 
 `signals` is a single GNSS signal, a [`CombinedSignal`](@ref) pilot+data pair, or a tuple of
 these that share one RF band and sample stream; every constellation is acquired, tracked and
 decoded, and all are fused into a single multi-GNSS PVT solution. The multi-band method
-takes a tuple of measurement channels (one per RF band), a tuple of per-band signal groups
+takes a tuple of sample channels (one per RF band), a tuple of per-band signal groups
 and a tuple of `intermediate_frequencies`, all aligned band-by-band, and fuses every band
 into one solution with per-constellation clock biases and per-band inter-frequency biases.
 The band channels must deliver equal-length chunks from one shared time base (e.g. a single
@@ -438,14 +438,14 @@ float CPU backend (logged once); every other element type uses the float CPU bac
 ignores `max_sample_amplitude`. Pass `downconvert_and_correlator` to override the choice.
 """
 function receive(
-    measurement_channel::SignalChannel,
+    sample_channel::SignalChannel,
     signals,
     sampling_freq;
     intermediate_frequency = 0.0Hz,
     kwargs...,
 )
     receive(
-        (measurement_channel,),
+        (sample_channel,),
         (signals,),
         sampling_freq;
         intermediate_frequencies = (intermediate_frequency,),
@@ -454,16 +454,16 @@ function receive(
 end
 
 function receive(
-    measurement_channels::Tuple{Vararg{SignalChannel}},
+    sample_channels::Tuple{Vararg{SignalChannel}},
     signals_per_band::Tuple,
     sampling_freq;
     num_ants::NumAnts{N} = NumAnts(1),
-    intermediate_frequencies::Tuple = map(_ -> 0.0Hz, measurement_channels),
+    intermediate_frequencies::Tuple = map(_ -> 0.0Hz, sample_channels),
     acquisition_interval = 10s,
     # PRNs to acquire, per constellation and/or per signal (see `search_prns`).
     prns = nothing,
     # Front-end full-scale, used only to auto-select and size the integer backend for
-    # `Complex{Int16}` measurements; omit it to fall back to the float backend. Ignored for
+    # `Complex{Int16}` samples; omit it to fall back to the float backend. Ignored for
     # float samples, and when `downconvert_and_correlator` is given — an explicit integer
     # correlator already carries its own full-scale (built as
     # `Int16DownconvertAndCorrelator(; max_sample_amplitude = max_sample_amplitude, threaded
@@ -497,17 +497,17 @@ function receive(
     # written from the receiver state itself, so a custom payload does not disturb them.
     write_rinex::Union{Bool,RinexConfig} = false,
 ) where {N}
-    n_bands = length(measurement_channels)
+    n_bands = length(sample_channels)
     (
         length(signals_per_band) == n_bands &&
         length(intermediate_frequencies) == n_bands
     ) || throw(
         ArgumentError(
-            "measurement_channels, signals_per_band and intermediate_frequencies must " *
+            "sample_channels, signals_per_band and intermediate_frequencies must " *
             "have equal length",
         ),
     )
-    all(ch -> num_antenna_channels(ch) == N, measurement_channels) ||
+    all(ch -> num_antenna_channels(ch) == N, sample_channels) ||
         throw(ArgumentError("The number of antenna channels must match num_ants"))
 
     # Resolve the downconvert-and-correlator backend from the sample element type unless
@@ -515,7 +515,7 @@ function receive(
     resolved_dc =
         isnothing(downconvert_and_correlator) ?
         default_downconvert_and_correlator(
-            eltype(eltype(first(measurement_channels))),
+            eltype(eltype(first(sample_channels))),
             max_sample_amplitude,
         ) : downconvert_and_correlator
 
@@ -554,7 +554,7 @@ function receive(
     buffers = NamedTuple{band_keys}(
         # `eltype(ch)` of a `SignalChannel` is the per-chunk `Matrix{T}`; the sample
         # buffer is sized in scalar samples, so unwrap to the scalar element type `T`.
-        map((ch, s) -> SampleBuffer(eltype(eltype(ch)), s[3]), measurement_channels, setups),
+        map((ch, s) -> SampleBuffer(eltype(eltype(ch)), s[3]), sample_channels, setups),
     )
     initial_state = ReceiverState(
         band_signals,
@@ -607,11 +607,11 @@ function receive(
                 # Take one chunk from each band in lock-step; a closed stream ends
                 # the run (`InvalidStateException` from an exhausted, closed channel).
                 # Producers may overwrite a chunk once the next one is taken, so nothing
-                # that outlives this iteration may refer to `measurements`: `process`
+                # that outlives this iteration may refer to `chunks`: `process`
                 # copies what acquisition needs into its `SampleBuffer`s, and both
                 # `acquire!` and `track!` have finished when it returns.
-                measurements = try
-                    map(take!, measurement_channels)
+                chunks = try
+                    map(take!, sample_channels)
                 catch e
                     e isa InvalidStateException && break
                     rethrow(e)
@@ -620,7 +620,7 @@ function receive(
                 state_ref[] = process(
                     previous_state,
                     acq_plans,
-                    measurements,
+                    chunks,
                     band_signals,
                     sampling_freq,
                     intermediate_frequencies;
@@ -686,7 +686,7 @@ function receive(
             # is over — EOF, a crash, or the consumers going away — nothing will drain it
             # again; leaving it open parks the reader task on a full channel forever, still
             # holding its files or SDR stream open.
-            foreach(close, measurement_channels)
+            foreach(close, sample_channels)
         end
     )
     data_channel

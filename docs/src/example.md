@@ -41,11 +41,11 @@ sampling_freq = 2.048e6u"Hz"
 signal = GPSL1CA()
 num_samples = Int(upreferred(sampling_freq * 4u"ms"))   # 4 ms chunks
 
-measurement_channel =
+sample_channel =
     read_uint8_iq_file(file, num_samples; center = 127.5, type = ComplexF32)
 
 data_channel = receive(
-    measurement_channel,
+    sample_channel,
     signal,
     sampling_freq;
     approximate_year = 2017,   # resolves the GPS week-number rollover for old data
@@ -165,7 +165,7 @@ num_samples = Int(upreferred(sampling_frequency * 4u"ms"))
 
 # `sampling_frequency` paces the file replay to real time, so the dashboard updates at the
 # speed the signal was recorded instead of flashing past and closing immediately.
-measurement_channel = read_uint8_iq_file(
+sample_channel = read_uint8_iq_file(
     file,
     num_samples;
     center = 127.5,
@@ -173,7 +173,7 @@ measurement_channel = read_uint8_iq_file(
     sampling_frequency,
 )
 data_channel = receive(
-    measurement_channel, GPSL1CA(), sampling_frequency; approximate_year = 2017)
+    sample_channel, GPSL1CA(), sampling_frequency; approximate_year = 2017)
 
 # Opens the interactive dashboard (CN0 bars, sky plot, PVT, map). Press `q` to quit.
 GNSSReceiver.gui(get_gui_data_channel(data_channel))
