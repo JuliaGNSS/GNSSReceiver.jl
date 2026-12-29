@@ -1,5 +1,5 @@
 @testset "process with number of antennas $i" for i in [1, 4]
-    measurement = randn(Random.Xoshiro(1), ComplexF64, 20000, i)
+    samples = randn(Random.Xoshiro(1), ComplexF64, 20000, i)
     signal = GPSL1CA()
     signals = (signal,)
     key = get_signal_id(signal)
@@ -19,7 +19,7 @@
     next_receiver_state = GNSSReceiver.process(
         receiver_state,
         acq_plans,
-        (measurement,),
+        (samples,),
         (signals,),
         sampling_freq,
         (0.0u"Hz",);
@@ -59,7 +59,7 @@
     next_receiver_state = GNSSReceiver.process(
         receiver_state,
         acq_plans,
-        (measurement,),
+        (samples,),
         (signals,),
         sampling_freq,
         (0.0u"Hz",);
@@ -104,7 +104,7 @@ end
     signals = (signal,)
     key = get_signal_id(signal)
     sampling_freq = 5e6Hz
-    measurement = randn(Random.Xoshiro(1), ComplexF64, 20000, 1)
+    samples = randn(Random.Xoshiro(1), ComplexF64, 20000, 1)
     base = GNSSReceiver.ReceiverState(
         ComplexF64,
         signal;
@@ -129,7 +129,7 @@ end
     closed = GNSSReceiver.process(
         with_pvt_timing(4.996u"s", 4.9u"s"),
         acq_plans,
-        (measurement,),
+        (samples,),
         (signals,),
         sampling_freq,
         (0.0u"Hz",),
@@ -141,7 +141,7 @@ end
     opened = GNSSReceiver.process(
         with_pvt_timing(5.0u"s", 4.9u"s"),
         acq_plans,
-        (measurement,),
+        (samples,),
         (signals,),
         sampling_freq,
         (0.0u"Hz",),
@@ -568,8 +568,8 @@ end
     carrier_detector_of(states) = states[key][5].carrier_lock_detector
     rng = Random.Xoshiro(1)
     for _ = 1:40
-        measurement = randn(rng, ComplexF64, num_samples)
-        band_samples = NamedTuple{(bk,)}((BandSamples(measurement, sampling_freq),))
+        samples = randn(rng, ComplexF64, num_samples)
+        band_samples = NamedTuple{(bk,)}((BandSamples(samples, sampling_freq),))
         track_state = track!(band_samples, track_state)
         previous_detector = carrier_detector_of(receiver_sat_states)
         receiver_sat_states = GNSSReceiver.update_all_receiver_sat_states(

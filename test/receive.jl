@@ -9,7 +9,7 @@
     num_samples = 20000
     num_ants = 4
 
-    measurement_channel = GNSSReceiver.spawn_signal_channel_thread(;
+    sample_channel = GNSSReceiver.spawn_signal_channel_thread(;
         T = type,
         num_samples,
         num_antenna_channels = num_ants,
@@ -35,7 +35,7 @@
     # `max_sample_amplitude`; the noise is `round.(randn) * 512`, so `2^12` covers its
     # full-scale. `max_sample_amplitude` is ignored for the float element types.
     data_channel = receive(
-        measurement_channel,
+        sample_channel,
         signal,
         sampling_freq;
         num_ants = NumAnts(num_ants),
@@ -118,7 +118,7 @@ end
     num_ants = 4
     max_sample_amplitude = 2^12
 
-    measurement_channel = make_noise_channel(Complex{Int16}, num_samples, num_ants)
+    sample_channel = make_noise_channel(Complex{Int16}, num_samples, num_ants)
 
     # A custom payload instead of the default ReceiverDataOfInterest: the runtime and
     # the number of currently tracked satellites.
@@ -128,7 +128,7 @@ end
     # `pvt_update_interval = 4u"ms"` (one chunk) makes every chunk emit a payload, so
     # the 80 ms noise run yields a real sequence rather than a single snapshot.
     data_channel = receive(
-        measurement_channel,
+        sample_channel,
         signal,
         sampling_freq;
         num_ants = NumAnts(num_ants),
@@ -174,7 +174,7 @@ end
     num_ants = 4
     max_sample_amplitude = 2^12
 
-    measurement_channel = make_noise_channel(Complex{Int16}, num_samples, num_ants)
+    sample_channel = make_noise_channel(Complex{Int16}, num_samples, num_ants)
 
     # An extract whose return type inference can't pin down concretely (the
     # inference barrier hides it as `Any`), even though every call returns an `Int`.
@@ -184,7 +184,7 @@ end
         Base.inferencebarrier(length(Tracking.get_tracked_sats(rs.track_state)))::Any
 
     data_channel = receive(
-        measurement_channel,
+        sample_channel,
         signal,
         sampling_freq;
         num_ants = NumAnts(num_ants),

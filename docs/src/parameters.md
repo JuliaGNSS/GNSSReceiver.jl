@@ -13,14 +13,14 @@ list lives in the [`receive` docstring](@ref receive) at the bottom of the page.
   [`CombinedSignal`](@ref) pilot+data pair:
 
   ```julia
-  receive(measurement_channel, GPSL1CA(), sampling_freq)
+  receive(sample_channel, GPSL1CA(), sampling_freq)
   ```
 
 - A **tuple of signals** sharing one RF band, fused into a single multi-GNSS PVT
   solution. GPS L1 C/A and Galileo E1 both live on L1, so they can share one stream:
 
   ```julia
-  receive(measurement_channel, (GPSL1CA(), GalileoE1B()), sampling_freq)
+  receive(sample_channel, (GPSL1CA(), GalileoE1B()), sampling_freq)
   ```
 
   (All signals in the tuple must share one RF band; mixing bands — e.g. L1 and L5 —
@@ -33,7 +33,7 @@ list lives in the [`receive` docstring](@ref receive) at the bottom of the page.
       full signal, `GalileoE1B(CBOC)` (likewise `GalileoE1C(CBOC)`), requires a
       sampling frequency above ~12.3 MHz (Nyquist for the 6.138 MHz subcarrier).
 
-- For **several RF bands**, use the multi-band method: a tuple of measurement channels
+- For **several RF bands**, use the multi-band method: a tuple of sample channels
   (one per band), a tuple of per-band signal groups and a tuple of
   `intermediate_frequencies`, all aligned band-by-band. Every band is fused into one
   solution with per-constellation clock biases and per-band inter-frequency biases:
@@ -75,7 +75,7 @@ you can give a per-constellation list keyed by constellation name:
 
 ```julia
 data_channel = receive(
-    measurement_channel, (GPSL1CA(), GalileoE1B()), sampling_freq;
+    sample_channel, (GPSL1CA(), GalileoE1B()), sampling_freq;
     prns = (GPS = [1, 8, 30], Galileo = [3, 9, 24]),
 )
 ```
@@ -104,7 +104,7 @@ constellation or signal being received is ignored with a warning.
 
 | Keyword | Default | Meaning |
 |---|---|---|
-| `num_ants` | `NumAnts(1)` | Number of antenna channels. Must match the columns of the measurement channel(s). |
+| `num_ants` | `NumAnts(1)` | Number of antenna channels. Must match the columns of the sample channel(s). |
 | `intermediate_frequency` / `intermediate_frequencies` | `0.0u"Hz"` | Intermediate frequency of the incoming samples (single-band `intermediate_frequency`; a tuple `intermediate_frequencies` for the multi-band method). |
 | `downconvert_and_correlator` | auto (by element type) | The correlator backend. `nothing` auto-selects: Tracking's fast integer backend for `Complex{Int16}` samples, the float `CPUDownconvertAndCorrelator(; threaded = true)` otherwise. Pass one explicitly to override. |
 | `max_sample_amplitude` | `nothing` | Front-end full-scale (largest `\|real\|`/`\|imag\|` of any sample, e.g. `2^11` for a 12-bit ADC). **Required** for `Complex{Int16}` samples (the integer backend); ignored for float samples or when `downconvert_and_correlator` is given. |
@@ -286,7 +286,7 @@ year lands ~19.6 years off. The [Worked Example (Real Data)](@ref) sets
 
 ```julia
 data_channel = receive(
-    measurement_channel, GPSL1CA(), 2.048e6u"Hz";
+    sample_channel, GPSL1CA(), 2.048e6u"Hz";
     pvt_update_interval = 200u"ms",
     enable_tropospheric_correction = false,
     approximate_year = 2017,
@@ -310,7 +310,7 @@ range-rate residuals (`ObservationResiduals.residual` and `ObservationResiduals.
 
 ```julia
 data_channel = receive(
-    measurement_channel, (GPSL1CA(), GalileoE1B()), 2.048e6u"Hz";
+    sample_channel, (GPSL1CA(), GalileoE1B()), 2.048e6u"Hz";
     vector_tracking = true,
 )
 ```
@@ -346,7 +346,7 @@ how long the filter may coast before falling back to scalar tracking:
 
 ```julia
 data_channel = receive(
-    measurement_channel, (GPSL1CA(), GalileoE1B()), 2.048e6u"Hz";
+    sample_channel, (GPSL1CA(), GalileoE1B()), 2.048e6u"Hz";
     vector_tracking = NavFilterConfig(;
         acceleration_noise_std = 1.0u"m/s^2",   # pedestrian dynamics
         measurement_deficit_timeout = 30.0u"s",
@@ -371,7 +371,7 @@ included (see [`ReceiverDataOfInterest`](@ref GNSSReceiver.ReceiverDataOfInteres
 
 For multiple antennas (`NumAnts(N)` with `N > 1`) the post-correlation filter is an
 [`EigenBeamformer`](@ref GNSSReceiver.EigenBeamformer). The number of antenna channels in
-each measurement channel must equal `N` in `num_ants`.
+each sample channel must equal `N` in `num_ants`.
 
 The reported C/N₀ is referenced to the beamformer's own output: Tracking measures the
 array's `N×N` spatial noise covariance `R̂` once per signal and each satellite reduces it

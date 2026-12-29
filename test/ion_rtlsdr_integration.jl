@@ -110,7 +110,7 @@ let
         num_ants = 1
         expected_prns = Set([5, 13, 15, 20, 21, 28, 30])
 
-        measurement_channel = GNSSReceiver.spawn_signal_channel_thread(;
+        sample_channel = GNSSReceiver.spawn_signal_channel_thread(;
             T = type,
             num_samples,
             num_antenna_channels = num_ants,
@@ -125,7 +125,7 @@ let
         # |real|/|imag| ≤ 128. Required by (and only used for) the `Complex{Int16}`
         # integer backend; ignored for the `ComplexF32` float backend.
         data_channel = receive(
-            measurement_channel,
+            sample_channel,
             signal,
             sampling_freq;
             num_ants = NumAnts(num_ants),
@@ -284,7 +284,7 @@ let
         slip_after_chunk = 5300
         stop_after_chunk = 6100
 
-        measurement_channel = GNSSReceiver.spawn_signal_channel_thread(;
+        sample_channel = GNSSReceiver.spawn_signal_channel_thread(;
             T = ComplexF32,
             num_samples,
             num_antenna_channels = 1,
@@ -302,7 +302,7 @@ let
         end
 
         data_channel = receive(
-            measurement_channel,
+            sample_channel,
             signal,
             sampling_freq;
             num_ants = NumAnts(1),
@@ -349,7 +349,7 @@ let
         signal = GPSL1CA()
         num_samples = Int(upreferred(sampling_freq * 4u"ms"))
 
-        measurement_channel = GNSSReceiver.spawn_signal_channel_thread(;
+        sample_channel = GNSSReceiver.spawn_signal_channel_thread(;
             T = ComplexF32,
             num_samples,
             num_antenna_channels = 1,
@@ -373,7 +373,7 @@ let
         end
 
         data_channel = receive(
-            measurement_channel,
+            sample_channel,
             signal,
             sampling_freq;
             num_ants = NumAnts(1),

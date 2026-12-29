@@ -10,7 +10,7 @@ function acquire_band(
     acquisition_buffer,
     signals,
     acq_plans,
-    measurement,
+    chunk,
     last_time_acquisition_ran,
     interm_freq,
     runtime,
@@ -18,7 +18,7 @@ function acquire_band(
     code_lock_cn0_threshold,
     subsample_interpolation,
 )
-    num_samples = size(measurement, 1)
+    num_samples = size(chunk, 1)
 
     # Only fill the acquisition buffer when acquisition could plausibly fire —
     # the periodic interval has elapsed, or some satellite qualifies for
@@ -31,7 +31,7 @@ function acquire_band(
         runtime - last_time_acquisition_ran >= acquisition_interval ||
         any(sat_state_dict -> any(should_reacquire, sat_state_dict), values(receiver_sat_states))
     acquisition_buffer = if needs_buffering
-        buffer(acquisition_buffer, @view(measurement[:, 1]))
+        buffer(acquisition_buffer, @view(chunk[:, 1]))
     else
         SampleBuffers.reset(acquisition_buffer)
     end
@@ -97,7 +97,7 @@ end
     last_time_acquisition_ran,
     band_keys::Tuple,
     band_signals::Tuple,
-    measurements::Tuple,
+    chunks::Tuple,
     interm_freqs::Tuple,
     acq_plans,
     invariant_acq_args,
@@ -111,7 +111,7 @@ end
         acquisition_buffers[band_key],
         signals,
         acq_plans[group_keys],
-        first(measurements),
+        first(chunks),
         last_time_acquisition_ran[band_key],
         first(interm_freqs),
         invariant_acq_args...,
@@ -127,7 +127,7 @@ end
         last_time_acquisition_ran,
         Base.tail(band_keys),
         Base.tail(band_signals),
-        Base.tail(measurements),
+        Base.tail(chunks),
         Base.tail(interm_freqs),
         acq_plans,
         invariant_acq_args,
@@ -145,7 +145,7 @@ function acquire_if_due(
     receiver_state,
     band_keys,
     band_signals,
-    meas,
+    band_chunks,
     interm_freqs,
     acq_plans,
     runtime;
@@ -167,7 +167,7 @@ function acquire_if_due(
             receiver_state.last_time_acquisition_ran,
             band_keys,
             band_signals,
-            meas,
+            band_chunks,
             interm_freqs,
             acq_plans,
             (
@@ -192,10 +192,10 @@ function acquire_if_due(
 end
 
 """
-    process(receiver_state, acq_plans, measurements, band_signals, sampling_freq,
+    process(receiver_state, acq_plans, chunks, band_signals, sampling_freq,
             interm_freqs = map(_ -> 0.0Hz, band_signals); kwargs...)
 
-Advance the receiver by one measurement chunk per band and return the next
+Advance the receiver by one chunk of samples per band and return the next
 `ReceiverState`.
 
 A single chunk runs the whole per-cycle pipeline: it (re)acquires satellites per band via
@@ -204,7 +204,7 @@ could fire), tracks every band's satellites from one `TrackState`, updates their
 detectors and, once enough have been locked for `time_in_lock_before_calculating_pvt`,
 recomputes the fused multi-GNSS PVT solution every `pvt_update_interval`.
 Satellites that drop out of lock are removed and reacquired
-with a bounded quadratic back-off. `measurements`, `band_signals` and `interm_freqs` are
+with a bounded quadratic back-off. `chunks`, `band_signals` and `interm_freqs` are
 tuples aligned band-by-band (`interm_freqs` defaults to `0 Hz` for every band), and
 `acq_plans` is one `NamedTuple` keyed by group key across all bands. This is the function
 [`receive`](@ref) calls for each chunk; see it for the remaining keyword arguments.
@@ -212,7 +212,7 @@ tuples aligned band-by-band (`interm_freqs` defaults to `0 Hz` for every band), 
 function process(
     receiver_state::ReceiverState,
     acq_plans,
-    measurements::Tuple,
+    chunks::Tuple,
     band_signals::Tuple,
     sampling_freq,
     interm_freqs::Tuple = map(_ -> 0.0Hz, band_signals);
@@ -228,7 +228,7 @@ function process(
 ) where {N}
     # A single-antenna band delivers an N×1 chunk; `Tracking` wants a plain vector
     # for one antenna and the matrix (rows = samples) for an array.
-    meas = map(m -> N == 1 ? vec(m) : m, measurements)
+    band_chunks = map(m -> N == 1 ? vec(m) : m, chunks)
     # `band_keys` are exactly the acquisition-buffer NamedTuple's keys (both derive from
     # `get_band_id(signal_band(first(signals)))`), so read them off the type instead of
     # recomputing them from `band_signals` every chunk.
@@ -238,7 +238,7 @@ function process(
     runtime = receiver_state.runtime
     # All bands advance from equal-length chunks of the same time base, so they
     # share one runtime and signal duration.
-    signal_duration = size(first(meas), 1) / sampling_freq
+    signal_duration = size(first(band_chunks), 1) / sampling_freq
 
     # (Re)acquire per band, but only when a scan is actually due — see `acquire_if_due`.
     track_state, receiver_sat_states, acquisition_buffers, last_time_acquisition_ran =
@@ -246,7 +246,7 @@ function process(
             receiver_state,
             band_keys,
             band_signals,
-            meas,
+            band_chunks,
             interm_freqs,
             acq_plans,
             runtime;
@@ -269,7 +269,7 @@ function process(
                 uconvert(Hz, sampling_freq);
                 intermediate_frequency = uconvert(Hz, interm_freq),
             ),
-            meas,
+            band_chunks,
             interm_freqs,
         ),
     )
@@ -318,7 +318,7 @@ function process(
         last_time_acquisition_ran,
         pvt,
         navigation_update_index,
-        advance_runtime(runtime, size(first(meas), 1), sampling_freq),
+        advance_runtime(runtime, size(first(band_chunks), 1), sampling_freq),
         last_time_pvt_ran,
         receiver_state.code_lock_cn0_threshold,
     )
