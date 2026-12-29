@@ -288,3 +288,58 @@ end
     # The very first chunk is always emitted.
     @test emits(state(0.004u"s", -Inf * u"s"), state(0.0u"s", -Inf * u"s"), -Inf * u"s")
 end
+
+# A reader that fails must not look like the end of the recording.
+@testset "Errors reach the consumer of the data channel" begin
+    receive_noise(channel) = receive(
+        channel,
+        GPSL1CA(),
+        4e6Hz;
+        max_sample_amplitude = 2^12,
+        pvt_update_interval = 4ms,   # every chunk
+    )
+    # Three good chunks, then an error
+    broken_channel() = GNSSReceiver.spawn_signal_channel_thread(;
+        T = Complex{Int16},
+        num_samples = 16000,
+    ) do ch
+        foreach(_ -> put!(ch, rand(Complex{Int16}.(-9:9), 16000, 1)), 1:3)
+        error("broken chunk")
+    end
+
+    @testset "collect_data" begin
+        missing_file = joinpath(mktempdir(), "none.dat")
+        @test_throws "none.dat" collect_data(receive_noise(read_files(missing_file, 16000)))
+        @test_throws "broken chunk" collect_data(receive_noise(broken_channel()))
+    end
+
+    @testset "The data before the error arrives" begin
+        data_channel = receive_noise(broken_channel())
+        @test [take!(data_channel).runtime for _ = 1:3] ≈ [4ms, 8ms, 12ms]
+        @test_throws "broken chunk" take!(data_channel)
+    end
+
+    @testset "save_data writes the data before the error" begin
+        filename = joinpath(mktempdir(), "data.jld2")
+        @test_throws "broken chunk" wait(
+            save_data(receive_noise(broken_channel()); filename),
+        )
+        @test length(load(filename, "data_over_time")) == 3
+    end
+
+    @testset "get_gui_data_channel" begin
+        gui_data_channel = get_gui_data_channel(receive_noise(broken_channel()))
+        @test_throws "broken chunk" foreach(identity, gui_data_channel)
+    end
+
+    @testset "An error in the processing" begin
+        data_channel = receive(
+            make_noise_channel(Complex{Int16}, 16000, 1),
+            GPSL1CA(),
+            4e6Hz;
+            max_sample_amplitude = 2^12,
+            extract = state -> state.runtime > 0ms ? error("broken extract") : 1,
+        )
+        @test_throws "broken extract" collect_data(data_channel)
+    end
+end

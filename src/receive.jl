@@ -383,6 +383,10 @@ number of antenna channels in each `SignalChannel` must equal `N` in `num_ants`.
 `receive` is done with a chunk before it takes the next one from the same channel, so the
 producer may reuse its buffers, as [`read_files`](@ref) and the other file readers do.
 
+If the samples end with an error, e.g. a file that cannot be read, or if the processing fails,
+the returned channel is closed with that error: consuming it throws a `TaskFailedException`
+after the data up to there.
+
 Sampled at `sampling_freq`, each chunk is processed by [`process`](@ref) in a spawned task;
 one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that produced it, and
 at least every 1.5 `pvt_update_interval` while there is none. Acquisition (Acquisition's
@@ -601,93 +605,92 @@ function receive(
     # keeps the loop type-stable.
     state_ref = Ref(initial_state)
     last_output_ref = Ref(-Inf * 1.0s)
-    Base.errormonitor(
-        Threads.@spawn try
-            while true
-                # Take one chunk from each band in lock-step; a closed stream ends
-                # the run (`InvalidStateException` from an exhausted, closed channel).
-                # Producers may overwrite a chunk once the next one is taken, so nothing
-                # that outlives this iteration may refer to `chunks`: `process`
-                # copies what acquisition needs into its `SampleBuffer`s, and both
-                # `acquire!` and `track!` have finished when it returns.
-                chunks = try
-                    map(take!, sample_channels)
-                catch e
-                    e isa InvalidStateException && break
-                    rethrow(e)
-                end
-                previous_state = state_ref[]
-                state_ref[] = process(
-                    previous_state,
-                    acq_plans,
-                    chunks,
-                    band_signals,
-                    sampling_freq,
-                    intermediate_frequencies;
-                    downconvert_and_correlator = resolved_dc,
-                    num_ants,
-                    acquisition_interval,
-                    pvt_update_interval,
-                    time_in_lock_before_calculating_pvt,
-                    enable_ionospheric_correction,
-                    enable_tropospheric_correction,
-                    approximate_year,
-                )
-                # RINEX runs on every chunk, not on the emission cadence below: the
-                # continuous carrier phase is accumulated chunk by chunk (that is what keeps
-                # its cycle count exact), and the logger decides for itself which chunks
-                # become observation epochs.
-                isnothing(rinex_logger) || log_rinex!(rinex_logger, state_ref[])
-                # Emit once per navigation solution rather than every chunk: running
-                # `extract` and pushing every raw chunk would allocate at the chunk rate
-                # (~kHz), far more often than consumers — GUI, PVT solve, logger,
-                # `save_data` — need it.
-                state = state_ref[]
-                if should_emit(
-                    state,
-                    previous_state,
-                    last_output_ref[],
-                    pvt_update_interval,
-                )
-                    # A closed `data_channel` means the consumers are gone (e.g. the user
-                    # quit the GUI, which closes its channel and so ours): end the run
-                    # quietly rather than letting the `InvalidStateException` escape as an
-                    # unhandled-task error right as the terminal is handed back.
-                    try
-                        push!(data_channel, extract(state))
-                    catch e
-                        e isa InvalidStateException || rethrow(e)
-                        break
-                    end
-                    last_output_ref[] = state.runtime
-                end
+    task = Threads.@spawn try
+        while true
+            # Take one chunk from each band in lock-step; a closed stream ends
+            # the run (`InvalidStateException` from an exhausted, closed channel).
+            # Producers may overwrite a chunk once the next one is taken, so nothing
+            # that outlives this iteration may refer to `chunks`: `process`
+            # copies what acquisition needs into its `SampleBuffer`s, and both
+            # `acquire!` and `track!` have finished when it returns.
+            chunks = try
+                map(take!, sample_channels)
+            catch e
+                e isa InvalidStateException && break
+                rethrow(e)
             end
-            # The stream may end between interval emissions; flush the final state
-            # so `last(collect_data(...))` is genuinely the end-of-run snapshot.
-            # The `isfinite` guard skips the flush for an empty stream, where
-            # nothing was ever emitted.
+            previous_state = state_ref[]
+            state_ref[] = process(
+                previous_state,
+                acq_plans,
+                chunks,
+                band_signals,
+                sampling_freq,
+                intermediate_frequencies;
+                downconvert_and_correlator = resolved_dc,
+                num_ants,
+                acquisition_interval,
+                pvt_update_interval,
+                time_in_lock_before_calculating_pvt,
+                enable_ionospheric_correction,
+                enable_tropospheric_correction,
+                approximate_year,
+            )
+            # RINEX runs on every chunk, not on the emission cadence below: the
+            # continuous carrier phase is accumulated chunk by chunk (that is what keeps
+            # its cycle count exact), and the logger decides for itself which chunks
+            # become observation epochs.
+            isnothing(rinex_logger) || log_rinex!(rinex_logger, state_ref[])
+            # Emit once per navigation solution rather than every chunk: running
+            # `extract` and pushing every raw chunk would allocate at the chunk rate
+            # (~kHz), far more often than consumers — GUI, PVT solve, logger,
+            # `save_data` — need it.
             state = state_ref[]
-            if isfinite(last_output_ref[]) && state.runtime > last_output_ref[]
+            if should_emit(
+                state,
+                previous_state,
+                last_output_ref[],
+                pvt_update_interval,
+            )
+                # A closed `data_channel` means the consumers are gone (e.g. the user
+                # quit the GUI, which closes its channel and so ours): end the run
+                # quietly rather than letting the `InvalidStateException` escape as an
+                # unhandled-task error right as the terminal is handed back.
                 try
                     push!(data_channel, extract(state))
                 catch e
                     e isa InvalidStateException || rethrow(e)
+                    break
                 end
+                last_output_ref[] = state.runtime
             end
-        finally
-            # Finish the RINEX files before releasing the consumers below, so a caller that
-            # returns once `data_channel` closes finds them complete on disk.
-            isnothing(rinex_logger) || close(rinex_logger)
-            # Close even when a chunk throws: consumers block in `take!` until the
-            # channel closes, so leaving it open would hang them after a crash
-            # (`errormonitor` only logs the failure).
-            close(data_channel)
-            # Also close the sample source. This task is its only consumer, so once the run
-            # is over — EOF, a crash, or the consumers going away — nothing will drain it
-            # again; leaving it open parks the reader task on a full channel forever, still
-            # holding its files or SDR stream open.
-            foreach(close, sample_channels)
         end
-    )
+        # The stream may end between interval emissions; flush the final state
+        # so `last(collect_data(...))` is genuinely the end-of-run snapshot.
+        # The `isfinite` guard skips the flush for an empty stream, where
+        # nothing was ever emitted.
+        state = state_ref[]
+        if isfinite(last_output_ref[]) && state.runtime > last_output_ref[]
+            try
+                push!(data_channel, extract(state))
+            catch e
+                e isa InvalidStateException || rethrow(e)
+            end
+        end
+    finally
+        # Finish the RINEX files before the task ends, which closes `data_channel` (see
+        # `bind` below), so a caller that returns once it closes finds them complete on disk.
+        isnothing(rinex_logger) || close(rinex_logger)
+        # Also close the sample source. This task is its only consumer, so once the run
+        # is over — EOF, a crash, or the consumers going away — nothing will drain it
+        # again; leaving it open parks the reader task on a full channel forever, still
+        # holding its files or SDR stream open.
+        foreach(close, sample_channels)
+    end
+    # Close `data_channel` when the task ends, with its error if it failed: consumers block in
+    # `take!` until then, and must not take a crash for the end of the samples.
+    bind(data_channel, task)
+    # Also log the error, in case nobody consumes the channel
+    Base.errormonitor(task)
     data_channel
 end

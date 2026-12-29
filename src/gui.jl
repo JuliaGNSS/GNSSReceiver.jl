@@ -292,7 +292,8 @@ refreshed at a human rate rather than once per processed chunk.
 The forwarding task also propagates a *downstream* close upstream: if the consumer closes
 the returned channel — which [`gui`](@ref GNSSReceiver.gui) does when the user quits — it
 closes `data_channel`, ending the run instead of leaving the pipeline churning through the
-rest of the stream with nobody watching.
+rest of the stream with nobody watching. If `data_channel` ends with an error, the returned
+channel does too.
 """
 function get_gui_data_channel(
     data_channel::Channel{<:ReceiverDataOfInterest},
@@ -305,42 +306,41 @@ function get_gui_data_channel(
     last_gui_output = Ref(0.0ms)
     first = Ref(true)
     last_pvt_time = Ref{fieldtype(PVTSolution, :time)}(nothing)
-    Base.errormonitor(
-        Threads.@spawn begin
-            try
-                consume_channel(data_channel) do data
-                    if (data.runtime - last_gui_output[]) > push_gui_data_roughly_every ||
-                       first[]
-                        # New iff there is a fix whose epoch advanced since the last
-                        # emission (a re-emitted stale solution keeps the same `pvt.time`).
-                        new_pvt_available =
-                            !isnothing(data.pvt.time) && data.pvt.time != last_pvt_time[]
-                        last_pvt_time[] = data.pvt.time
-                        push!(
-                            gui_data_channel,
-                            GUIData(
-                                data.sat_data,
-                                data.pvt,
-                                data.runtime,
-                                new_pvt_available,
-                                data.vector_tracking_status,
-                            ),
-                        )
-                        last_gui_output[] = data.runtime
-                        first[] = false
-                    end
+    task = Threads.@spawn begin
+        try
+            consume_channel(data_channel) do data
+                if (data.runtime - last_gui_output[]) > push_gui_data_roughly_every ||
+                   first[]
+                    # New iff there is a fix whose epoch advanced since the last
+                    # emission (a re-emitted stale solution keeps the same `pvt.time`).
+                    new_pvt_available =
+                        !isnothing(data.pvt.time) && data.pvt.time != last_pvt_time[]
+                    last_pvt_time[] = data.pvt.time
+                    push!(
+                        gui_data_channel,
+                        GUIData(
+                            data.sat_data,
+                            data.pvt,
+                            data.runtime,
+                            new_pvt_available,
+                            data.vector_tracking_status,
+                        ),
+                    )
+                    last_gui_output[] = data.runtime
+                    first[] = false
                 end
-                close(gui_data_channel)
-            catch e
-                # The only expected failure is the `push!` above hitting a channel the
-                # consumer has closed (the user quit the GUI). Tear the run down from here:
-                # closing `data_channel` ends `receive`'s processing loop, which in turn
-                # stops the sample reader.
-                e isa InvalidStateException || rethrow()
-                close(data_channel)
             end
+        catch e
+            # The only failure to handle here is the `push!` above hitting a channel the
+            # consumer has closed (the user quit the GUI). Tear the run down from here:
+            # closing `data_channel` ends `receive`'s processing loop, which in turn
+            # stops the sample reader.
+            e isa InvalidStateException || rethrow()
+            close(data_channel)
         end
-    )
+    end
+    # Closes the channel when the task ends, with its error if it failed.
+    bind(gui_data_channel, task)
     gui_data_channel
 end
 

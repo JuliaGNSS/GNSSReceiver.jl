@@ -101,13 +101,17 @@ function gui(gui_data_channel; fps::Int = 12)
     # frame on screen (flag it) rather than quitting — the user quits with `q`.
     Base.errormonitor(
         Threads.@spawn begin
-            consume_channel(gui_data_channel) do gui_data
-                @lock m.lk begin
-                    m.gui = gui_data
-                    isnothing(gui_data.pvt.time) || (m.last_fix = gui_data)
+            try
+                consume_channel(gui_data_channel) do gui_data
+                    @lock m.lk begin
+                        m.gui = gui_data
+                        isnothing(gui_data.pvt.time) || (m.last_fix = gui_data)
+                    end
                 end
+            finally
+                # Also if the stream ends with an error
+                @lock m.lk (m.stream_ended = true)
             end
-            @lock m.lk (m.stream_ended = true)
         end
     )
     _spawn_map(m)
