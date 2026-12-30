@@ -787,6 +787,9 @@ function gnss_receiver_gui(;
     write_rinex::Union{Bool,RinexConfig} = false,
 ) where {N}
     signals = as_signals(signal)
+    # Before the device is opened, as it throws if `max_sample_amplitude` is missing.
+    downconvert_and_correlator =
+        default_downconvert_and_correlator(stream_type, max_sample_amplitude)
     num_samples_per_chunk = Int(upreferred(sampling_frequency * chunk_time))
     eval_num_samples = Int(upreferred(sampling_frequency * run_time))
 
@@ -825,7 +828,7 @@ function gnss_receiver_gui(;
         sampling_frequency;
         num_ants,
         intermediate_frequency,
-        max_sample_amplitude,
+        downconvert_and_correlator,
         write_rinex,
     )
 

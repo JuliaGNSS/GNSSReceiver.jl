@@ -1,3 +1,19 @@
+# Deterministic multi-antenna noise channel for the extract-hook tests below: the
+# noise (and hence any acquisition false alarm) is reproducible, and nothing is ever
+# actually acquired, so the tests exercise the payload plumbing, not tracking.
+function make_noise_channel(type, num_samples, num_ants)
+    GNSSReceiver.spawn_signal_channel_thread(;
+        T = type,
+        num_samples,
+        num_antenna_channels = num_ants,
+    ) do ch
+        rng = Random.Xoshiro(1234)
+        foreach(1:20) do _
+            put!(ch, type.(round.(randn(rng, ComplexF32, num_samples, num_ants) * 512)))
+        end
+    end
+end
+
 @testset "Receive signal matrix of type $(type)" for type in [
     ComplexF64,
     ComplexF32,
@@ -48,6 +64,27 @@
     end
 end
 
+@testset "Complex{Int16} samples need max_sample_amplitude" begin
+    num_samples = 20000
+    receive_int16(; kwargs...) = receive(
+        make_noise_channel(Complex{Int16}, num_samples, 1),
+        GPSL1CA(),
+        5e6Hz;
+        kwargs...,
+    )
+    @test_throws "max_sample_amplitude" receive_int16()
+    # Not with an explicit backend, which is also how to choose the float one.
+    @test !isempty(
+        collect_data(
+            receive_int16(;
+                downconvert_and_correlator = Tracking.CPUDownconvertAndCorrelator(;
+                    threaded = true,
+                ),
+            ),
+        ),
+    )
+end
+
 @testset "Rejects a pilot-only (non-decodable) signal" begin
     # A bare pilot carries no navigation data, so it has no decoder and must be
     # rejected up front rather than failing deep in decoder construction.
@@ -93,22 +130,6 @@ end
         e.msg
     end
     @test occursin("L1, L5", msg)
-end
-
-# Deterministic multi-antenna noise channel for the extract-hook tests below: the
-# noise (and hence any acquisition false alarm) is reproducible, and nothing is ever
-# actually acquired, so the tests exercise the payload plumbing, not tracking.
-function make_noise_channel(type, num_samples, num_ants)
-    GNSSReceiver.spawn_signal_channel_thread(;
-        T = type,
-        num_samples,
-        num_antenna_channels = num_ants,
-    ) do ch
-        rng = Random.Xoshiro(1234)
-        foreach(1:20) do _
-            put!(ch, type.(round.(randn(rng, ComplexF32, num_samples, num_ants) * 512)))
-        end
-    end
 end
 
 @testset "Receive with a custom extract hook" begin
