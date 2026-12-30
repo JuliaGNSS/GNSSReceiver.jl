@@ -141,6 +141,7 @@ let
         max_sats_seen = 0
         got_pvt = false
         last_pvt = nothing
+        fix_times = TAIEpoch[]
         last_sat_data = nothing
         # sat_data / pvt.observations are keyed by (get_signal_id, prn); reduce to bare PRNs
         # here.
@@ -156,7 +157,8 @@ let
                     push!(healthy_prns, prn)
                 end
             end
-            if !isnothing(data.pvt.time)
+            if !isnothing(data.pvt)
+                push!(fix_times, TAIEpoch(data.pvt.time))
                 got_pvt = true
                 last_pvt = data.pvt
                 last_sat_data = data.sat_data
@@ -179,6 +181,8 @@ let
         healthy_ground_truth = Set([5, 7, 13, 15, 18, 20, 21, 24, 28, 30])
         @test healthy_prns == healthy_ground_truth
         @test got_pvt
+        # No solution is sent twice.
+        @test issorted(fix_times; lt = <=)
 
         # Tightened end-to-end check: assert the final PVT against captured baseline values
         # so any regression in tracking, decoding, or PVT shows up. The run is deterministic
@@ -395,7 +399,8 @@ let
         vt_speeds = Float64[]
         last = nothing
         GNSSReceiver.consume_channel(data_channel) do out
-            if out.vt_running
+            # The last output of the run comes from a chunk without a navigation update.
+            if out.vt_running && !isnothing(out.data.pvt)
                 num_vt_outputs += 1
                 max_vt_sats = max(max_vt_sats, out.num_vt_sats)
                 push!(vt_speeds, norm([out.data.pvt.velocity...]))

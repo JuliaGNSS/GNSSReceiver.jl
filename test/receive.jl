@@ -59,7 +59,9 @@ end
 
     GNSSReceiver.consume_channel(data_channel) do data
         @test length(data.sat_data) == 0
-        @test isnothing(data.pvt.time)
+        @test isnothing(data.pvt)
+        # Every output but the last comes from a solve, which failed on noise.
+        @test data.pvt_status in (nothing, PositionVelocityTime.insufficient_observations)
     end
 end
 
@@ -304,6 +306,26 @@ end
     coasted_states = Dictionary([1], [coasting])
     @test GNSSReceiver.is_sat_ranging_ready_at(coasted_states, 1)
     @test !GNSSReceiver.is_sat_in_lock_at(coasted_states, 1)
+end
+
+@testset "The output has a solution only if its chunk produced one" begin
+    state = GNSSReceiver.ReceiverState(ComplexF64, GPSL1CA(); num_samples_for_acquisition = 20000)
+    # The state keeps the latest solution, as the next solve starts from it.
+    state = @set state.pvt = PVTSolution(; time = TAITime(TAIEpoch(2022, 10, 8)))
+    output(status) = GNSSReceiver.default_data_of_interest(@set state.pvt_status = status)
+
+    solved = output(PositionVelocityTime.solved)
+    @test solved.pvt === state.pvt
+    @test solved.pvt_status == PositionVelocityTime.solved
+    for status in (
+        nothing,
+        PositionVelocityTime.insufficient_observations,
+        PositionVelocityTime.degenerate_geometry,
+    )
+        unsolved = output(status)
+        @test isnothing(unsolved.pvt)
+        @test unsolved.pvt_status === status
+    end
 end
 
 # The processing loop emits each navigation solution once, in the chunk that produced

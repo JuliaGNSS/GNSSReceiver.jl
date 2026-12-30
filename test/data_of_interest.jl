@@ -20,11 +20,13 @@ satellite_data(;
 
 receiver_data(;
     sat_data::Dictionary{Tuple{Symbol,Int},S},
-    pvt = PVTSolution(),
+    pvt = nothing,
+    pvt_status = isnothing(pvt) ? nothing : PositionVelocityTime.solved,
     runtime,
 ) where {S} = GNSSReceiver.ReceiverDataOfInterest{S}(
     sat_data,
     pvt,
+    pvt_status,
     runtime,
     nothing,
     Dictionary{Tuple{Symbol,Int},ObservationResiduals}(),

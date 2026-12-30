@@ -381,6 +381,11 @@ end
 # `get_navigation_update_index` the receiver last read — the solution it last copied,
 # and the satellite releases it has acted on. A scalar receiver leaves it at `0`.
 #
+# `pvt` is the latest solution there is, however old, as the next solve starts from it.
+# `pvt_status` belongs to this chunk only: `solved` if it produced `pvt`, why not if its solve
+# failed, and `nothing` if there was no solve or the vector loop, which does not report why
+# its scalar solve failed, has no solution.
+#
 # `code_lock_cn0_threshold` is the C/N₀ a satellite must hold to be in lock, fixed at
 # construction: `process` builds every satellite's code lock detector with it.
 struct ReceiverState{
@@ -395,6 +400,7 @@ struct ReceiverState{
     acquisition_buffers::AB
     last_time_acquisition_ran::LT
     pvt::P
+    pvt_status::Union{Nothing,PVTStatus}
     navigation_update_index::Int
     runtime::typeof(1.0s)
     last_time_pvt_ran::typeof(1.0s)
@@ -681,6 +687,7 @@ function ReceiverState(
         acquisition_buffers,
         last_time_acquisition_ran,
         PVTSolution(),
+        nothing,
         0,
         0.0s,
         -Inf * 1.0s,

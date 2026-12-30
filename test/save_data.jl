@@ -4,7 +4,6 @@
         foreach(1:20) do i
             data = receiver_data(;
                 sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
-                pvt = GNSSReceiver.PVTSolution(),
                 runtime = (i - 1) * 1ms,
             )
             put!(ch, data)
@@ -46,7 +45,6 @@ end
                 ch,
                 receiver_data(;
                     sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
-                    pvt = GNSSReceiver.PVTSolution(),
                     runtime = (i - 1) * 1ms,
                 ),
             )

@@ -2,9 +2,9 @@
 
 By default [`receive`](@ref) emits a compact [`ReceiverDataOfInterest`](@ref
 GNSSReceiver.ReceiverDataOfInterest) for every processed chunk: a `sat_data` dictionary
-(each satellite's CN0, prompt correlator value and health), the current `pvt` solution and
-the `runtime`. That covers most needs, and since `pvt` is the full
-`PositionVelocityTime.PVTSolution` a lot more is already reachable from it (velocity, DOP,
+(each satellite's CN0, prompt correlator value, health and time in lock), the `pvt` solution
+the chunk produced, if any, and the `runtime`. That covers most needs, and since `pvt` is the
+full `PositionVelocityTime.PVTSolution` a lot more is already reachable from it (velocity, DOP,
 clock drift — see [Worked Example (Real Data)](@ref)).
 
 When you need something the summary does **not** carry — the raw carrier Doppler, code
@@ -37,7 +37,8 @@ read are:
 |---|---|---|
 | `track_state` | Tracking's per-satellite loop state, grouped by signal | `get_tracked_sats(track_state, group_key)`, then per `sat_state`: `get_prn`, `get_carrier_doppler`, `get_code_phase`, `get_carrier_phase`, `estimate_cn0` (from [Tracking](https://github.com/JuliaGNSS/Tracking.jl)) |
 | `receiver_sat_states` | A `NamedTuple` keyed by signal id (`:GPSL1CA`, …); each value is a `Dictionaries.Dictionary{Int,ReceiverSatState}` keyed by PRN | `GNSSReceiver.is_sat_healthy(…​.decoder)`, plus the decoded ephemeris in `…​.decoder` (from [GNSSDecoder](https://github.com/JuliaGNSS/GNSSDecoder.jl)); `GNSSReceiver.is_in_lock(…)` and `GNSSReceiver.is_ranging_ready(…)` for the lock stage (see [Acquisition & Tracking Parameters](@ref)) |
-| `pvt` | Current PVT solution | fields of `PositionVelocityTime.PVTSolution` |
+| `pvt` | Latest PVT solution, also if an earlier chunk produced it | fields of `PositionVelocityTime.PVTSolution` |
+| `pvt_status` | `PositionVelocityTime.solved` if this chunk produced `pvt`, why not if its solve failed, or `nothing` (see [`ReceiverDataOfInterest`](@ref GNSSReceiver.ReceiverDataOfInterest)) | — |
 | `runtime` | Elapsed signal time | — |
 
 The tracking-group keys are exactly `keys(receiver_sat_states)` — one per constellation /

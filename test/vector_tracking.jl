@@ -163,6 +163,7 @@ end
         # Acquisition just ran, so no scan is due during these chunks.
         map(_ -> 0.0u"s", receiver_state.last_time_acquisition_ran),
         receiver_state.pvt,
+        receiver_state.pvt_status,
         receiver_state.navigation_update_index,
         receiver_state.runtime,
         receiver_state.last_time_pvt_ran,
@@ -399,7 +400,7 @@ end
     )
     tracking_loop = get_tracking_loop(receiver_state.track_state)
     previous = PVTSolution()
-    navigate(new_update) = GNSSReceiver.update_navigation(
+    navigate(new_update; previous = previous) = GNSSReceiver.update_navigation(
         tracking_loop,
         new_update,
         receiver_state.track_state,
@@ -410,19 +411,29 @@ end
     )
 
     # No update ran in the chunk: the previous solution and its time carry forward.
-    pvt, last_time_pvt_ran = navigate(false)
+    pvt, pvt_status, last_time_pvt_ran = navigate(false)
     @test pvt === previous
+    @test isnothing(pvt_status)
     @test last_time_pvt_ran == 2.9u"s"
 
     # An update ran: the vector loop's solution, as an independent copy — the vector loop
     # reuses its containers in the next update, while the receiver emits this one.
-    pvt, last_time_pvt_ran = navigate(true)
+    pvt, pvt_status, last_time_pvt_ran = navigate(true)
     solution = get_navigation_solution(tracking_loop)
     @test last_time_pvt_ran == 3.0u"s"
     @test pvt !== solution
     @test pvt.position == solution.position
     @test pvt.observations == solution.observations
     @test pvt.observations !== solution.observations
+    # The vector loop has no solution yet, and does not say why.
+    @test isnothing(pvt_status)
+
+    # Its solution is a new one if its time differs from that of the previous one.
+    time = TAITime(TAIEpoch(2022, 10, 8))
+    navigation_processor = tracking_loop.navigation_processor
+    navigation_processor.pvt = PVTSolution(; time)
+    @test navigate(true)[2] == PositionVelocityTime.solved
+    @test isnothing(navigate(true; previous = PVTSolution(; time))[2])
     @test pvt.inter_system_biases !== solution.inter_system_biases
     @test pvt.inter_frequency_biases !== solution.inter_frequency_biases
 end

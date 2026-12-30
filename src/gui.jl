@@ -2,9 +2,10 @@ using UnicodePlots
 
 struct GUIData{S<:SatelliteDataOfInterest}
     sat_data::Dictionary{Tuple{Symbol,Int},S}
+    # The latest solution there is, also if it is older than this data.
     pvt::PVTSolution
     runtime::typeof(1.0s)
-    # Whether this data carries a *new* PVT solution.
+    # Whether there was a solution since the previous `GUIData`.
     new_pvt_available::Bool
     # TrackingLoops' `VectorTrackingStatus`; `nothing` when vector tracking is disabled.
     vector_tracking_status::Union{Nothing,VectorTrackingStatus}
@@ -305,27 +306,29 @@ function get_gui_data_channel(
     # keep the loop type-stable (same pattern as the processing loop in `receive`).
     last_gui_output = Ref(0.0ms)
     first = Ref(true)
-    last_pvt_time = Ref{fieldtype(PVTSolution, :time)}(nothing)
+    # The data in between is not forwarded, but its solutions count.
+    last_pvt = Ref(PVTSolution())
+    new_pvt_available = Ref(false)
     task = Threads.@spawn begin
         try
             consume_channel(data_channel) do data
+                if !isnothing(data.pvt)
+                    last_pvt[] = data.pvt
+                    new_pvt_available[] = true
+                end
                 if (data.runtime - last_gui_output[]) > push_gui_data_roughly_every ||
                    first[]
-                    # New iff there is a fix whose epoch advanced since the last
-                    # emission (a re-emitted stale solution keeps the same `pvt.time`).
-                    new_pvt_available =
-                        !isnothing(data.pvt.time) && data.pvt.time != last_pvt_time[]
-                    last_pvt_time[] = data.pvt.time
                     push!(
                         gui_data_channel,
                         GUIData(
                             data.sat_data,
-                            data.pvt,
+                            last_pvt[],
                             data.runtime,
-                            new_pvt_available,
+                            new_pvt_available[],
                             data.vector_tracking_status,
                         ),
                     )
+                    new_pvt_available[] = false
                     last_gui_output[] = data.runtime
                     first[] = false
                 end
