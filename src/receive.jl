@@ -280,21 +280,21 @@ end
 
 # Backend from the sample element type: `Complex{Int16}` with a `max_sample_amplitude`
 # (front-end full-scale, e.g. `2^11` for a 12-bit ADC) uses Tracking's fast integer backend,
-# everything else the float CPU backend (which ignores `max_sample_amplitude`). Without
-# `max_sample_amplitude`, `Complex{Int16}` falls back to the float backend (logged) rather
-# than erroring. `max_sample_amplitude` must be the true peak |real|/|imag| —
-# under-declaring it corrupts the correlation. Override via the `downconvert_and_correlator`
-# keyword.
+# everything else the float CPU backend (which ignores `max_sample_amplitude`).
+# `max_sample_amplitude` must be the true peak |real|/|imag| — under-declaring it corrupts the
+# correlation — so `Complex{Int16}` without it is an error rather than a guess. Override via
+# the `downconvert_and_correlator` keyword.
 default_downconvert_and_correlator(::Type, max_sample_amplitude) =
     CPUDownconvertAndCorrelator(; threaded = true)
 function default_downconvert_and_correlator(::Type{Complex{Int16}}, max_sample_amplitude)
-    if max_sample_amplitude === nothing
-        @info "`Complex{Int16}` samples without `max_sample_amplitude`: using the " *
-              "float CPU downconvert-and-correlator. Pass `max_sample_amplitude` (the " *
-              "front-end full-scale, e.g. `2^11` for a 12-bit ADC) to use Tracking's " *
-              "faster integer backend."
-        return CPUDownconvertAndCorrelator(; threaded = true)
-    end
+    isnothing(max_sample_amplitude) && throw(
+        ArgumentError(
+            "`Complex{Int16}` samples need `max_sample_amplitude`, the front-end " *
+            "full-scale (e.g. `2^11` for a 12-bit ADC). To use the slower float backend " *
+            "instead, pass `downconvert_and_correlator = " *
+            "CPUDownconvertAndCorrelator(; threaded = true)` from Tracking.",
+        ),
+    )
     Int16DownconvertAndCorrelator(; max_sample_amplitude, threaded = true)
 end
 
@@ -436,10 +436,10 @@ documents how epochs are timed. RINEX output is independent of `extract`, so a c
 payload does not disturb it.
 
 The downconvert-and-correlator backend is auto-selected from the sample element type:
-`Complex{Int16}` inputs use Tracking's fast integer backend when `max_sample_amplitude` (the
-front-end full-scale, e.g. `2^11` for a 12-bit ADC) is given, and otherwise fall back to the
-float CPU backend (logged once); every other element type uses the float CPU backend and
-ignores `max_sample_amplitude`. Pass `downconvert_and_correlator` to override the choice.
+`Complex{Int16}` inputs use Tracking's fast integer backend, which requires
+`max_sample_amplitude` (the front-end full-scale, e.g. `2^11` for a 12-bit ADC); every other
+element type uses the float CPU backend and ignores `max_sample_amplitude`. Pass
+`downconvert_and_correlator` to override the choice; `max_sample_amplitude` is not needed then.
 """
 function receive(
     sample_channel::SignalChannel,
@@ -466,12 +466,12 @@ function receive(
     acquisition_interval = 10s,
     # PRNs to acquire, per constellation and/or per signal (see `search_prns`).
     prns = nothing,
-    # Front-end full-scale, used only to auto-select and size the integer backend for
-    # `Complex{Int16}` samples; omit it to fall back to the float backend. Ignored for
-    # float samples, and when `downconvert_and_correlator` is given — an explicit integer
-    # correlator already carries its own full-scale (built as
-    # `Int16DownconvertAndCorrelator(; max_sample_amplitude = max_sample_amplitude, threaded
-    # = true)`), so there is nothing left for this keyword to configure.
+    # Front-end full-scale, which sizes the integer backend and is required for
+    # `Complex{Int16}` samples. Ignored for float samples, and when
+    # `downconvert_and_correlator` is given — an explicit integer correlator already carries
+    # its own full-scale (built as `Int16DownconvertAndCorrelator(; max_sample_amplitude =
+    # max_sample_amplitude, threaded = true)`), so there is nothing left for this keyword to
+    # configure.
     max_sample_amplitude = nothing,
     # `nothing` ⇒ auto-select from the sample element type (integer backend for
     # `Complex{Int16}`, float CPU backend otherwise); see `default_downconvert_and_correlator`.
