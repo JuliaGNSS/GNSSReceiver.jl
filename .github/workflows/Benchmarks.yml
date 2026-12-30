@@ -6,7 +6,7 @@ name: Benchmarks
 # (it captures the least-disturbed sample), so it doesn't manufacture phantom regressions
 # when the head build lands on a busier runner window.
 #
-# Runs on both x86 (Ubuntu) and ARM (Apple Silicon, macos-14).
+# Runs on both x86 (Ubuntu) and ARM (Apple Silicon, macos-15).
 #
 # No `branches:` filter, so this runs for PRs targeting *any* base branch (e.g. stacked PRs
 # whose base is a feature branch), comparing head against that PR's own base — not always the
@@ -34,12 +34,12 @@ permissions:
 
 jobs:
   benchmark:
-    # Run on both x86 (Ubuntu) and ARM (Apple Silicon: macos-14+ are M-series).
+    # Run on both x86 (Ubuntu) and ARM (Apple Silicon: macos-15+ are M-series).
     # fail-fast: false so a flake on one platform doesn't cancel the other's results.
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-14]
+        runner: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.runner }}
     steps:
       # Base (trusted) checkout — provides .github/scripts/min_table.jl. The PR's own
