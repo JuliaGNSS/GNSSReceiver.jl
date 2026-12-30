@@ -294,6 +294,11 @@ end
     # right now?" — `collect_pvt_sat_states!` requires both, and a consumer needs both.
     @test GNSSReceiver.is_sat_in_lock_at(states, 1)
     @test !GNSSReceiver.is_sat_in_lock_at(states, 99)
+    # So is the time in lock, by which a consumer notices a satellite that was lost and
+    # acquired again between two payloads. A new satellite starts at zero.
+    @test GNSSReceiver.sat_time_in_lock_at(states, 1) == 5.0u"s"
+    @test GNSSReceiver.sat_time_in_lock_at(states, 99) == 0.0u"s"
+    @test GNSSReceiver.ReceiverSatState(GPSL1CA(), 1).time_in_lock == 0.0u"s"
     coasting = sat_state(GNSSReceiver.set_out_of_lock(ready_code_detector()))
     coasting = @set coasting.vector_controlled = true
     coasted_states = Dictionary([1], [coasting])

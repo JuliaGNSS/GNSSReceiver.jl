@@ -6,8 +6,14 @@ density ratio `cn0`, the latest fully integrated `prompt` correlator value (a sc
 for single-antenna, an `SVector` for multi-antenna), whether the satellite reports
 itself `is_healthy`, whether its tracking loops are currently closed by the
 vector-tracking navigation filter (`vector_controlled`; always `false` when VT is disabled),
-whether those loops have settled enough to range on (`is_ranging_ready`) and whether the
-lock detectors currently declare it locked (`is_in_lock`).
+whether those loops have settled enough to range on (`is_ranging_ready`), whether the
+lock detectors currently declare it locked (`is_in_lock`) and for how long it has been
+tracked without being lost (`time_in_lock`).
+
+`time_in_lock` starts again at zero when a satellite is lost and acquired again, also if both
+happen between two payloads: it is then shorter than the time since the last one. For a
+vector-loop member it keeps counting through an outage, as the filter keeps steering the
+satellite; `is_in_lock` tells the outage.
 
 Loop membership is not the same as having determined the solution: a member coasting through
 an obscuration stays `vector_controlled` and keeps being steered by the filter, but
@@ -48,70 +54,8 @@ struct SatelliteDataOfInterest{P<:Union{<:Complex,<:AbstractVector{<:Complex}}}
     vector_controlled::Bool
     is_ranging_ready::Bool
     is_in_lock::Bool
+    time_in_lock::typeof(1.0s)
 end
-
-# Satellite summaries with defaults for the trailing flags: without VT membership a
-# satellite is not in the vector loop, and without a readiness or lock flag it is ready and
-# locked. The defaults point in opposite directions on purpose: absent membership is
-# genuinely "not a member", whereas absent readiness or lock is absent *information*, and
-# reporting either as false would recolour a display for a satellite nobody made a claim
-# about. The receiver itself always fills all three in (`build_sat_data`).
-SatelliteDataOfInterest(
-    cn0,
-    prompt::P,
-    is_healthy,
-) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, false, true, true)
-SatelliteDataOfInterest{P}(
-    cn0,
-    prompt,
-    is_healthy,
-) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, false, true, true)
-SatelliteDataOfInterest(
-    cn0,
-    prompt::P,
-    is_healthy,
-    vector_controlled,
-) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, vector_controlled, true, true)
-SatelliteDataOfInterest{P}(
-    cn0,
-    prompt,
-    is_healthy,
-    vector_controlled,
-) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(cn0, prompt, is_healthy, vector_controlled, true, true)
-SatelliteDataOfInterest(
-    cn0,
-    prompt::P,
-    is_healthy,
-    vector_controlled,
-    is_ranging_ready,
-) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(
-        cn0,
-        prompt,
-        is_healthy,
-        vector_controlled,
-        is_ranging_ready,
-        true,
-    )
-SatelliteDataOfInterest{P}(
-    cn0,
-    prompt,
-    is_healthy,
-    vector_controlled,
-    is_ranging_ready,
-) where {P<:Union{<:Complex,<:AbstractVector{<:Complex}}} =
-    SatelliteDataOfInterest{P}(
-        cn0,
-        prompt,
-        is_healthy,
-        vector_controlled,
-        is_ranging_ready,
-        true,
-    )
 
 """
     ReceiverDataOfInterest
@@ -157,24 +101,6 @@ struct ReceiverDataOfInterest{S<:SatelliteDataOfInterest}
     vector_tracking_members::Dictionary{Tuple{Symbol,Int},ObservationResiduals}
 end
 
-# A snapshot without vector tracking.
-ReceiverDataOfInterest(
-    sat_data::Dictionary{Tuple{Symbol,Int},S},
-    pvt,
-    runtime,
-) where {S<:SatelliteDataOfInterest} = ReceiverDataOfInterest{S}(sat_data, pvt, runtime)
-ReceiverDataOfInterest{S}(
-    sat_data,
-    pvt,
-    runtime,
-) where {S<:SatelliteDataOfInterest} = ReceiverDataOfInterest{S}(
-    sat_data,
-    pvt,
-    runtime,
-    nothing,
-    Dictionary{Tuple{Symbol,Int},ObservationResiduals}(),
-)
-
 is_sat_healthy_at(sat_state_dict, prn) =
     haskey(sat_state_dict, prn) && is_sat_healthy(sat_state_dict[prn].decoder)
 
@@ -197,6 +123,11 @@ is_sat_vector_controlled_at(sat_state_dict, prn) =
 # payload has to report the outage rather than imply it away.
 is_sat_in_lock_at(sat_state_dict, prn) =
     haskey(sat_state_dict, prn) && is_in_lock(sat_state_dict[prn])
+
+# How long the satellite has been tracked without being lost, zero for one the receiver holds
+# no state for yet.
+sat_time_in_lock_at(sat_state_dict, prn) =
+    haskey(sat_state_dict, prn) ? sat_state_dict[prn].time_in_lock : 0.0s
 
 # Prompt correlator value of a satellite's ranging signal (the pilot, for a combined
 # signal) — the quantity `SatelliteDataOfInterest` reports.
@@ -239,6 +170,7 @@ function build_sat_data(receiver_state)
                     is_sat_vector_controlled_at(sat_state_dict, prn),
                     is_sat_ranging_ready_at(sat_state_dict, prn),
                     is_sat_in_lock_at(sat_state_dict, prn),
+                    sat_time_in_lock_at(sat_state_dict, prn),
                 ),
             )
         end
@@ -257,7 +189,7 @@ vector_tracking_members(tracking_loop::VectorTrackingLoop) =
     default_data_of_interest(receiver_state) -> ReceiverDataOfInterest
 
 Condense a `ReceiverState` into the default per-chunk payload emitted by [`receive`](@ref):
-each tracked satellite's CN0, prompt correlator value and health — keyed by
+each tracked satellite's CN0, prompt correlator value, health and lock — keyed by
 `(signal_id, prn)` — together with the current PVT solution, the runtime, and the vector
 loop's status and members.
 
