@@ -364,7 +364,7 @@ should_emit(state, previous_state, last_output, pvt_update_interval) =
     state.runtime - last_output >= 3 * pvt_update_interval / 2
 
 """
-    receive(sample_channel, signals, sampling_freq; num_ants = NumAnts(1), kwargs...)
+    receive(sample_channel, signals, sampling_freq; kwargs...)
     receive(sample_channels::Tuple, signals_per_band::Tuple, sampling_freq; kwargs...)
 
 Run the full acquire → track → decode → PVT pipeline over the samples arriving on
@@ -378,7 +378,7 @@ and a tuple of `intermediate_frequencies`, all aligned band-by-band, and fuses e
 into one solution with per-constellation clock biases and per-band inter-frequency biases.
 The band channels must deliver equal-length chunks from one shared time base (e.g. a single
 capture split by front-end channel) so one chunk per band stays aligned each step. The
-number of antenna channels in each `SignalChannel` must equal `N` in `num_ants`.
+number of antennas is that of the `SignalChannel`s, which must be the same for every band.
 
 `receive` is done with a chunk before it takes the next one from the same channel, so the
 producer may reuse its buffers, as [`read_files`](@ref) and the other file readers do.
@@ -461,7 +461,6 @@ function receive(
     sample_channels::Tuple{Vararg{SignalChannel}},
     signals_per_band::Tuple,
     sampling_freq;
-    num_ants::NumAnts{N} = NumAnts(1),
     intermediate_frequencies::Tuple = map(_ -> 0.0Hz, sample_channels),
     acquisition_interval = 10s,
     # PRNs to acquire, per constellation and/or per signal (see `search_prns`).
@@ -500,7 +499,7 @@ function receive(
     # `RinexConfig` defaults) or a `RinexConfig`. Independent of `extract` — the files are
     # written from the receiver state itself, so a custom payload does not disturb them.
     write_rinex::Union{Bool,RinexConfig} = false,
-) where {N}
+)
     n_bands = length(sample_channels)
     (
         length(signals_per_band) == n_bands &&
@@ -511,8 +510,10 @@ function receive(
             "have equal length",
         ),
     )
-    all(ch -> num_antenna_channels(ch) == N, sample_channels) ||
-        throw(ArgumentError("The number of antenna channels must match num_ants"))
+    allequal(map(num_antenna_channels, sample_channels)) || throw(
+        ArgumentError("All sample channels must have the same number of antenna channels"),
+    )
+    num_ants = NumAnts(num_antenna_channels(first(sample_channels)))
 
     # Resolve the downconvert-and-correlator backend from the sample element type unless
     # the caller passed one explicitly. All bands share one capture, so one backend.

@@ -1313,8 +1313,7 @@ end
     # opt-in rather than something a caller has to remember to switch off.
     directory = mktempdir()
     cd(directory) do
-        data_channel =
-            receive(noise_channel(), signal, sampling_freq; num_ants = NumAnts(1))
+        data_channel = receive(noise_channel(), signal, sampling_freq)
         collect_data(data_channel)
         @test isempty(readdir())
     end
@@ -1327,7 +1326,6 @@ end
         noise_channel(),
         signal,
         sampling_freq;
-        num_ants = NumAnts(1),
         write_rinex = RinexConfig(; obs_file, nav_file),
     )
     collect_data(data_channel)

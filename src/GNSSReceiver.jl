@@ -774,7 +774,7 @@ function gnss_receiver_gui(;
     # `receive`, not by this value.
     chunk_time = 4ms,
     run_time = 40s,
-    num_ants::NumAnts{N} = NumAnts(2),
+    num_ants::NumAnts{N} = NumAnts(1),
     dev_args = first(Devices()),
     intermediate_frequency = 0.0Hz,
     gain::Union{Nothing,<:Unitful.Gain} = nothing,
@@ -826,7 +826,6 @@ function gnss_receiver_gui(;
         data_stream,
         signals,
         sampling_frequency;
-        num_ants,
         intermediate_frequency,
         downconvert_and_correlator,
         write_rinex,

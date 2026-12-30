@@ -98,8 +98,7 @@ sample_channel = read_files(files, num_samples; type = ComplexF32)
 data_channel = receive(
     sample_channel,
     signal,
-    sampling_freq;
-    num_ants = NumAnts(4),
+    sampling_freq,
 )
 
 gui_channel = get_gui_data_channel(data_channel)

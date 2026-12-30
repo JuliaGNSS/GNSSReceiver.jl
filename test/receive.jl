@@ -54,7 +54,6 @@ end
         sample_channel,
         signal,
         sampling_freq;
-        num_ants = NumAnts(num_ants),
         max_sample_amplitude = 2^12,
     )
 
@@ -62,6 +61,23 @@ end
         @test length(data.sat_data) == 0
         @test isnothing(data.pvt.time)
     end
+end
+
+@testset "The antennas are those of the sample channels" begin
+    num_samples = 20000
+    channel(num_ants) = make_noise_channel(ComplexF32, num_samples, num_ants)
+    for num_ants in (1, 4)
+        data_channel = receive(channel(num_ants), GPSL1CA(), 5e6Hz)
+        sat_data_type = eltype(fieldtype(eltype(data_channel), :sat_data))
+        prompt_type = fieldtype(sat_data_type, :prompt)
+        @test prompt_type <: (num_ants == 1 ? Complex : SVector{num_ants})
+        close(data_channel)
+    end
+    @test_throws "same number of antenna channels" receive(
+        (channel(1), channel(2)),
+        ((GPSL1CA(),), (GPSL5I(),)),
+        5e6Hz,
+    )
 end
 
 @testset "Complex{Int16} samples need max_sample_amplitude" begin
@@ -152,7 +168,6 @@ end
         sample_channel,
         signal,
         sampling_freq;
-        num_ants = NumAnts(num_ants),
         max_sample_amplitude,
         pvt_update_interval = 4u"ms",
         extract = my_extract,
@@ -208,7 +223,6 @@ end
         sample_channel,
         signal,
         sampling_freq;
-        num_ants = NumAnts(num_ants),
         max_sample_amplitude,
         extract = opaque_extract,
     )
