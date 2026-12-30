@@ -323,7 +323,6 @@ function run_receive_cold_start(chunks, dc)
         sample_channel,
         SIGNAL,
         SAMPLING_FREQ;
-        num_ants = NumAnts(1),
         _acquisition_interval_keyword(ACQUISITION_INTERVAL)...,
         max_sample_amplitude = 2^7,
         dc_kw...,

@@ -64,7 +64,6 @@ end
                     map(files -> read_files(files, chunk_samples; reuse_buffers), band_files),
                     map(tuple, signals),
                     sampling_freq;
-                    num_ants = NumAnts(num_ants),
                     # Serial, so that two runs are identical to the last bit
                     downconvert_and_correlator = Tracking.Int16DownconvertAndCorrelator(;
                         max_sample_amplitude = 2^10,

@@ -104,7 +104,6 @@ constellation or signal being received is ignored with a warning.
 
 | Keyword | Default | Meaning |
 |---|---|---|
-| `num_ants` | `NumAnts(1)` | Number of antenna channels. Must match the columns of the sample channel(s). |
 | `intermediate_frequency` / `intermediate_frequencies` | `0.0u"Hz"` | Intermediate frequency of the incoming samples (single-band `intermediate_frequency`; a tuple `intermediate_frequencies` for the multi-band method). |
 | `downconvert_and_correlator` | auto (by element type) | The correlator backend. `nothing` auto-selects: Tracking's fast integer backend for `Complex{Int16}` samples, the float `CPUDownconvertAndCorrelator(; threaded = true)` otherwise. Pass one explicitly to override. |
 | `max_sample_amplitude` | `nothing` | Front-end full-scale (largest `\|real\|`/`\|imag\|` of any sample, e.g. `2^11` for a 12-bit ADC). **Required** for `Complex{Int16}` samples (the integer backend); ignored for float samples or when `downconvert_and_correlator` is given. |
@@ -369,9 +368,10 @@ included (see [`ReceiverDataOfInterest`](@ref GNSSReceiver.ReceiverDataOfInteres
 
 ## Multi-antenna processing
 
-For multiple antennas (`NumAnts(N)` with `N > 1`) the post-correlation filter is an
-[`EigenBeamformer`](@ref GNSSReceiver.EigenBeamformer). The number of antenna channels in
-each sample channel must equal `N` in `num_ants`.
+[`receive`](@ref) takes the number of antennas from the sample channel, whose chunks have one
+column per antenna; with several bands, every channel must have the same number. For more than
+one antenna the post-correlation filter is an
+[`EigenBeamformer`](@ref GNSSReceiver.EigenBeamformer).
 
 The reported C/N₀ is referenced to the beamformer's own output: Tracking measures the
 array's `N×N` spatial noise covariance `R̂` once per signal and each satellite reduces it

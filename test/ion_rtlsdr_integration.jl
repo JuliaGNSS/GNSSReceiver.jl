@@ -128,7 +128,6 @@ let
             sample_channel,
             signal,
             sampling_freq;
-            num_ants = NumAnts(num_ants),
             intermediate_frequency = 0.0u"Hz",
             max_sample_amplitude = 2^7,
             approximate_year = 2017,
@@ -305,7 +304,6 @@ let
             sample_channel,
             signal,
             sampling_freq;
-            num_ants = NumAnts(1),
             intermediate_frequency = 0.0u"Hz",
             approximate_year = 2017,
         )
@@ -376,7 +374,6 @@ let
             sample_channel,
             signal,
             sampling_freq;
-            num_ants = NumAnts(1),
             intermediate_frequency = 0.0u"Hz",
             approximate_year = 2017,
             vector_tracking = true,
