@@ -11,7 +11,6 @@
                         ),
                     ),
                 ),
-                pvt = GNSSReceiver.PVTSolution(),
                 runtime = (i - 1) * 0.004u"s",
             )
             put!(ch, data)
@@ -29,6 +28,29 @@
     @test isnothing(gui_datas[1].pvt.time)
 end
 
+@testset "GUI data holds the last solution" begin
+    sat_data_type = GNSSReceiver.SatelliteDataOfInterest{ComplexF64}
+    solution(i) = PVTSolution(; time = TAITime(TAIEpoch(2022, 10, 8, 0, 0, float(i))))
+    data_channel = Channel{GNSSReceiver.ReceiverDataOfInterest{sat_data_type}}() do ch
+        # Every 100 ms. The solution at 0.4 s is in data that is not forwarded.
+        for i = 0:9
+            put!(
+                ch,
+                receiver_data(;
+                    sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
+                    pvt = i in (3, 4) ? solution(i) : nothing,
+                    runtime = i * 0.1u"s",
+                ),
+            )
+        end
+    end
+    # Forwards the data at 0, 0.3, 0.6 and 0.9 s
+    gui_datas = collect(get_gui_data_channel(data_channel, 250ms))
+    @test [data.new_pvt_available for data in gui_datas] == [false, true, true, false]
+    @test [data.pvt.time for data in gui_datas] ==
+          [nothing, solution(3).time, solution(4).time, solution(4).time]
+end
+
 @testset "Closing the GUI channel stops the pipeline" begin
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{SVector{2,ComplexF64}}
     # An endless producer, standing in for a receiver replaying a long recording.
@@ -40,7 +62,6 @@ end
                 ch,
                 receiver_data(;
                     sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
-                    pvt = GNSSReceiver.PVTSolution(),
                     runtime,
                 ),
             )
@@ -250,8 +271,8 @@ end
     z = zeros(SVector{2,ComplexF64})
     sat(cn0, vector_controlled) =
         satellite_data(; cn0, prompt = z, vector_controlled)
-    # The four combinations the marker column distinguishes: PRN 3 loop + fix, PRN 5 loop only (coasted), PRN 9 fix only, PRN
-    # 12 neither.
+    # The four combinations the marker column distinguishes: PRN 3 loop + fix, PRN 5 loop only
+    # (coasted), PRN 9 fix only, PRN 12 neither.
     sats = Dictionary(Dict{Tuple{Symbol,Int},sat_data_type}(
         (:GPSL1CA, 3) => sat(46.0dBHz, true),
         (:GPSL1CA, 5) => sat(45.0dBHz, true),

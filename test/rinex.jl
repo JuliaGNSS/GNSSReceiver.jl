@@ -443,6 +443,7 @@ function _rinex_receiver_state(;
         NamedTuple{(band_key,)}((GNSSReceiver.SampleBuffer(ComplexF64, 20000),)),
         NamedTuple{(band_key,)}((-Inf * 1.0u"s",)),
         pvt,
+        PositionVelocityTime.solved,
         # Scalar tracking: no navigation update read from a vector loop. RINEX is written
         # from the tracking loops and the PVT solution, which both modes produce alike.
         0,

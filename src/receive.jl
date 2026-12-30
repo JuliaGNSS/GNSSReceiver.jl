@@ -61,8 +61,17 @@ end
     ReceiverDataOfInterest
 
 Snapshot of the receiver after a processed chunk: `sat_data` maps each tracked satellite
-to its [`SatelliteDataOfInterest`](@ref), `pvt` is the current PVT solution and `runtime`
-is the elapsed signal time. This is the element type produced by [`receive`](@ref).
+to its [`SatelliteDataOfInterest`](@ref), `pvt` is the PVT solution this chunk produced, or
+`nothing` if it produced none, and `runtime` is the elapsed signal time. This is the element
+type produced by [`receive`](@ref).
+
+`pvt` never repeats an earlier solution. Without one, `pvt_status` says why, as a
+`PositionVelocityTime.PVTStatus`: `insufficient_observations` or `degenerate_geometry`. It is
+`solved` with a solution, and `nothing` if the chunk ran no solve, as is usual for the last
+snapshot of a run, or if vector tracking has no solution yet, as the vector loop does not
+report why. Under vector tracking, a solution that the filter only predicted through an outage
+is one too; it has no `dop`. To get the last fix of a run, look for the last snapshot whose
+`pvt` is not `nothing`.
 
 `vector_tracking_status` is what the vector loop's latest navigation update did, as
 TrackingLoops' `get_navigation_status` reports it (its `VectorTrackingStatus`: whether
@@ -95,7 +104,8 @@ several constellations and bands without colliding, and the key matches `pvt.obs
 """
 struct ReceiverDataOfInterest{S<:SatelliteDataOfInterest}
     sat_data::Dictionary{Tuple{Symbol,Int},S}
-    pvt::PVTSolution
+    pvt::Union{Nothing,PVTSolution}
+    pvt_status::Union{Nothing,PVTStatus}
     runtime::typeof(1.0s)
     vector_tracking_status::Union{Nothing,VectorTrackingStatus}
     vector_tracking_members::Dictionary{Tuple{Symbol,Int},ObservationResiduals}
@@ -190,8 +200,8 @@ vector_tracking_members(tracking_loop::VectorTrackingLoop) =
 
 Condense a `ReceiverState` into the default per-chunk payload emitted by [`receive`](@ref):
 each tracked satellite's CN0, prompt correlator value, health and lock — keyed by
-`(signal_id, prn)` — together with the current PVT solution, the runtime, and the vector
-loop's status and members.
+`(signal_id, prn)` — together with this chunk's PVT solution, if any, and the solver's status,
+the runtime, and the vector loop's status and members.
 
 This is the default `extract` function of [`receive`](@ref). Pass your own
 `extract(receiver_state)` to emit a different payload (e.g. raw carrier Doppler, code
@@ -201,9 +211,11 @@ next chunk mutates in place, so it must be read-only and return an immutable val
 """
 function default_data_of_interest(receiver_state)
     tracking_loop = get_tracking_loop(receiver_state.track_state)
+    pvt_status = receiver_state.pvt_status
     ReceiverDataOfInterest(
         build_sat_data(receiver_state),
-        receiver_state.pvt,
+        pvt_status == PositionVelocityTime.solved ? receiver_state.pvt : nothing,
+        pvt_status,
         receiver_state.runtime,
         get_navigation_status(tracking_loop),
         vector_tracking_members(tracking_loop),
@@ -283,8 +295,8 @@ function plan_band_acquisition(
 end
 
 # Whether the processing loop emits the state `process` just produced from `previous_state`.
-# Output follows the navigation solution: `process` moves `last_time_pvt_ran`
-# exactly when a new solution is available (a scalar solve, or a navigation update of the
+# Output follows the navigation updates: `process` moves `last_time_pvt_ran`
+# exactly when one ran (a scalar solve, or a navigation update of the
 # vector loop), so each solution is emitted once, in the chunk that produced it. A separate
 # output timer would drift against the solution's own cadence (vector tracking runs on an
 # exact epoch grid) and emit fixes up to a full interval old while skipping others. Without
@@ -320,12 +332,14 @@ the returned channel is closed with that error: consuming it throws a `TaskFaile
 after the data up to there.
 
 Sampled at `sampling_freq`, each chunk is processed by [`process`](@ref) in a spawned task;
-one `ReceiverDataOfInterest` is emitted per PVT solution, in the chunk that produced it, and
-at least every 1.5 `pvt_update_interval` while there is none. Acquisition (Acquisition's
-FM-DBZP search with CFAR detection) runs at most every `acquisition_interval`; its coherent
-length and Doppler resolution are derived per signal from the tracking loop pull-in range,
-and `prns` restricts the search: `nothing` ⇒ each constellation's default range, a
-`NamedTuple`/`Dict` keyed by constellation (`:GPS`, …) and/or signal id (`:GPSL5Q`, …), or a
+one `ReceiverDataOfInterest` is emitted per navigation update, i.e. every
+`pvt_update_interval`, in the chunk that ran it, whether it found a PVT solution or not (see
+[`ReceiverDataOfInterest`](@ref)), and at least every 1.5 `pvt_update_interval` while there is
+none. Acquisition (Acquisition's FM-DBZP search with CFAR detection) runs at most every
+`acquisition_interval`; its coherent length and Doppler resolution are derived per signal
+from the tracking loop pull-in range, and `prns` restricts the search: `nothing` ⇒ each
+constellation's default range, a `NamedTuple`/`Dict` keyed by constellation (`:GPS`, …)
+and/or signal id (`:GPSL5Q`, …), or a
 plain collection applied to every signal. A signal's own list wins over its constellation's
 and is not narrowed to the satellites broadcasting GPS L1C/L5/L2C today (see
 [Restricting the PRN search](@ref)). A satellite is declared locked from its CN0 —

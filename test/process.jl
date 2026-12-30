@@ -50,6 +50,7 @@
         acquisition_buffers,
         last_time_acquisition_ran,
         pvt,
+        nothing,
         0,
         0.0u"s",
         -Inf * 1.0u"s",
@@ -82,7 +83,7 @@ end
     pvt = PVTSolution()
     # No satellites are in lock, so nothing is PVT-ready and the previous solution
     # is returned as-is (same object). No solve has run yet, so the gate is open.
-    pvt_out, last_time_pvt_ran = GNSSReceiver.update_navigation(
+    pvt_out, pvt_status, last_time_pvt_ran = GNSSReceiver.update_navigation(
         get_tracking_loop(receiver_state.track_state),
         false,
         receiver_state.track_state,
@@ -93,6 +94,7 @@ end
         sampling_freq = 5e6Hz,
     )
     @test pvt_out === pvt
+    @test pvt_status == PositionVelocityTime.insufficient_observations
     @test last_time_pvt_ran == 1.0u"s"
 end
 
@@ -119,6 +121,7 @@ end
         base.acquisition_buffers,
         base.last_time_acquisition_ran,
         base.pvt,
+        base.pvt_status,
         base.navigation_update_index,
         runtime,
         last_time_pvt_ran,
@@ -135,6 +138,7 @@ end
         (0.0u"Hz",),
     )
     @test closed.last_time_pvt_ran == 4.9u"s"
+    @test isnothing(closed.pvt_status)
 
     # Gate open: a new epoch began ⇒ a solve runs and `last_time_pvt_ran` advances
     # to runtime.
@@ -147,6 +151,7 @@ end
         (0.0u"Hz",),
     )
     @test opened.last_time_pvt_ran == 5.0u"s"
+    @test opened.pvt_status == PositionVelocityTime.insufficient_observations
 end
 
 # Over a long run the scalar solves stay on the `pvt_update_interval` grid. The
@@ -169,7 +174,7 @@ end
     last_time_pvt_ran = -Inf * u"s"
     solve_times = typeof(runtime)[]
     for _ in 1:1000
-        pvt, solved_at = GNSSReceiver.update_navigation(
+        pvt, _, solved_at = GNSSReceiver.update_navigation(
             tracking_loop,
             false,
             state.track_state,

@@ -295,7 +295,7 @@ function process(
 
     track_state = remove_lost_satellites(receiver_sat_states, track_state)
 
-    pvt, last_time_pvt_ran = update_navigation(
+    pvt, pvt_status, last_time_pvt_ran = update_navigation(
         tracking_loop,
         new_navigation_update,
         track_state,
@@ -317,6 +317,7 @@ function process(
         acquisition_buffers,
         last_time_acquisition_ran,
         pvt,
+        pvt_status,
         navigation_update_index,
         advance_runtime(runtime, size(first(band_chunks), 1), sampling_freq),
         last_time_pvt_ran,
@@ -325,7 +326,7 @@ function process(
 end
 
 # Advance the navigation solution, dispatched on the tracking loop. Returns the new
-# `(pvt, last_time_pvt_ran)`.
+# `(pvt, pvt_status, last_time_pvt_ran)`; see `ReceiverState` for the first two.
 
 # The receiver time after `num_samples` more samples. Counted in samples rather than summed
 # chunk by chunk: a chunk's duration is rarely exact in binary, and summing it lets the
@@ -353,7 +354,8 @@ pvt_epoch(t, pvt_update_interval, sampling_freq) = fld(
 # band's PVT-ready satellites: the groups mix constellations and frequency bands, which
 # is exactly what it resolves (a clock column per GNSS time system and an
 # inter-frequency-bias column per extra band). An epoch it cannot solve — too few
-# PVT-ready satellites, or a degenerate geometry — keeps the previous solution.
+# PVT-ready satellites, or a degenerate geometry — keeps the previous solution, and the
+# status says why.
 function update_navigation(
     ::AbstractTrackingLoop,
     new_navigation_update,
@@ -376,7 +378,7 @@ function update_navigation(
             pvt_update_interval,
             sampling_freq,
         ) &&
-        return pvt, last_time_pvt_ran
+        return pvt, nothing, last_time_pvt_ran
     result = calc_pvt(
         pvt_signal_observations(
             track_state,
@@ -388,7 +390,8 @@ function update_navigation(
         enable_tropospheric_correction,
         approximate_year,
     )
-    result.status == PositionVelocityTime.solved ? result.solution : pvt, runtime
+    new_pvt = result.status == PositionVelocityTime.solved ? result.solution : pvt
+    new_pvt, result.status, runtime
 end
 
 # Vector-tracking receiver: the vector loop decoded the satellites and ran its own
@@ -397,6 +400,9 @@ end
 # Take a copy of the solution whenever a new update ran — the vector loop reuses the
 # solution's containers in its next update, and the receiver emits this one. The
 # navigation keywords were baked into the vector loop at construction.
+#
+# An update without a solution keeps the previous one, which its unchanged time tells: every
+# solution, the filter's predictions through an outage included, has the time of its update.
 function update_navigation(
     tracking_loop::VectorTrackingLoop,
     new_navigation_update,
@@ -407,8 +413,10 @@ function update_navigation(
     last_time_pvt_ran;
     kwargs...,
 )
-    new_navigation_update || return pvt, last_time_pvt_ran
-    copy(get_navigation_solution(tracking_loop)), runtime
+    new_navigation_update || return pvt, nothing, last_time_pvt_ran
+    new_pvt = copy(get_navigation_solution(tracking_loop))
+    pvt_status = new_pvt.time == pvt.time ? nothing : PositionVelocityTime.solved
+    new_pvt, pvt_status, runtime
 end
 
 function remove_lost_satellites(receiver_sat_states, track_state)
