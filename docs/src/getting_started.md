@@ -106,11 +106,10 @@ GNSSReceiver.gui(gui_channel)      # watch the GUI update live
 ```
 
 !!! note "Sample element type and the correlator backend"
-    `receive` picks its downconvert-and-correlator from the default
-    `CPUDownconvertAndCorrelator(; threaded = true)`, which works with float samples (e.g.
-    `ComplexF32`). If a recording is stored in an integer type such as `Complex{Int16}`,
-    read it as `ComplexF32` (`read_files(...; type = ComplexF32)` above) — no per-front-end
-    full-scale value is needed.
+    `type` must be the type the samples are stored as: [`read_files`](@ref) does not convert.
+    Float samples (e.g. `ComplexF32`) need nothing else. For `Complex{Int16}` samples pass
+    `max_sample_amplitude`, the front-end full-scale (e.g. `2^11` for a 12-bit ADC), to
+    `receive`, which then uses Tracking's faster integer correlator.
 
 !!! note "Reusing chunk buffers"
     The file readers cycle through a fixed set of matrices instead of allocating one per
