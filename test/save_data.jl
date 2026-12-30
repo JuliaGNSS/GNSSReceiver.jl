@@ -2,10 +2,10 @@
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{SVector{4,ComplexF64}}
     data_channel = Channel{GNSSReceiver.ReceiverDataOfInterest{sat_data_type}}() do ch
         foreach(1:20) do i
-            data = GNSSReceiver.ReceiverDataOfInterest{sat_data_type}(
-                Dictionary{Tuple{Symbol,Int},sat_data_type}(),
-                GNSSReceiver.PVTSolution(),
-                (i - 1) * 1ms,
+            data = receiver_data(;
+                sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
+                pvt = GNSSReceiver.PVTSolution(),
+                runtime = (i - 1) * 1ms,
             )
             put!(ch, data)
         end
@@ -44,10 +44,10 @@ end
         foreach(1:20) do i
             put!(
                 ch,
-                GNSSReceiver.ReceiverDataOfInterest{sat_data_type}(
-                    Dictionary{Tuple{Symbol,Int},sat_data_type}(),
-                    GNSSReceiver.PVTSolution(),
-                    (i - 1) * 1ms,
+                receiver_data(;
+                    sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
+                    pvt = GNSSReceiver.PVTSolution(),
+                    runtime = (i - 1) * 1ms,
                 ),
             )
         end

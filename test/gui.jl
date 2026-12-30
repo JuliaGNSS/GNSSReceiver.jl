@@ -2,18 +2,17 @@
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{SVector{2,ComplexF64}}
     data_channel = Channel{GNSSReceiver.ReceiverDataOfInterest{sat_data_type}}() do ch
         foreach(1:100) do i
-            data = GNSSReceiver.ReceiverDataOfInterest{sat_data_type}(
-                Dictionary(
+            data = receiver_data(;
+                sat_data = Dictionary(
                     Dict{Tuple{Symbol,Int},sat_data_type}(
-                        (:GPSL1CA, 1) => sat_data_type(
-                            45.0dBHz,
-                            SVector(complex(1.0, 2.0), complex(2.0, 3.0)),
-                            true,
+                        (:GPSL1CA, 1) => satellite_data(;
+                            cn0 = 45.0dBHz,
+                            prompt = SVector(complex(1.0, 2.0), complex(2.0, 3.0)),
                         ),
                     ),
                 ),
-                GNSSReceiver.PVTSolution(),
-                (i - 1) * 0.004u"s",
+                pvt = GNSSReceiver.PVTSolution(),
+                runtime = (i - 1) * 0.004u"s",
             )
             put!(ch, data)
         end
@@ -39,9 +38,9 @@ end
             runtime += 1.0u"s"
             put!(
                 ch,
-                GNSSReceiver.ReceiverDataOfInterest{sat_data_type}(
-                    Dictionary{Tuple{Symbol,Int},sat_data_type}(),
-                    GNSSReceiver.PVTSolution(),
+                receiver_data(;
+                    sat_data = Dictionary{Tuple{Symbol,Int},sat_data_type}(),
+                    pvt = GNSSReceiver.PVTSolution(),
                     runtime,
                 ),
             )
@@ -93,7 +92,12 @@ function fixed_gui_data(; runtime = 10.0u"s", new_pvt_available = true)
     GNSSReceiver.GUIData(
         Dictionary(
             sat_keys,
-            [sat_data_type(45.0dBHz, zeros(SVector{2,ComplexF64}), true) for _ in sat_keys],
+            [
+                satellite_data(;
+                    cn0 = 45.0dBHz,
+                    prompt = zeros(SVector{2,ComplexF64}),
+                ) for _ in sat_keys
+            ],
         ),
         PVTSolution(;
             position = ECEF(4.0e6, 3.9e5, 4.9e6),
@@ -220,10 +224,8 @@ end
     z = zeros(SVector{2,ComplexF64})
     # Six tracked satellites, all of them in the vector loop — the badge's loop count is
     # exactly these `vector_controlled` flags, so it is the fixture that sets it.
-    members = Dictionary(Dict{Tuple{Symbol,Int},sat_data_type}(
-        (:GPSL1CA, prn) => GNSSReceiver.SatelliteDataOfInterest(46.0dBHz, z, true, true)
-        for prn = 1:6
-    ))
+    member = satellite_data(; cn0 = 46.0dBHz, prompt = z, vector_controlled = true)
+    members = Dictionary([(:GPSL1CA, prn) for prn = 1:6], fill(member, 6))
     header(vt; sats = members) = render_gui_text(
         gui_model(GNSSReceiver.GUIData(sats, GNSSReceiver.PVTSolution(), 5.0u"s", true, vt)),
     )
@@ -246,14 +248,15 @@ end
 @testset "CN0 bars mark vector-loop and fix membership" begin
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{SVector{2,ComplexF64}}
     z = zeros(SVector{2,ComplexF64})
-    # The four combinations the marker column distinguishes (4th arg is
-    # `vector_controlled`): PRN 3 loop + fix, PRN 5 loop only (coasted), PRN 9 fix only, PRN
+    sat(cn0, vector_controlled) =
+        satellite_data(; cn0, prompt = z, vector_controlled)
+    # The four combinations the marker column distinguishes: PRN 3 loop + fix, PRN 5 loop only (coasted), PRN 9 fix only, PRN
     # 12 neither.
     sats = Dictionary(Dict{Tuple{Symbol,Int},sat_data_type}(
-        (:GPSL1CA, 3) => GNSSReceiver.SatelliteDataOfInterest(46.0dBHz, z, true, true),
-        (:GPSL1CA, 5) => GNSSReceiver.SatelliteDataOfInterest(45.0dBHz, z, true, true),
-        (:GPSL1CA, 9) => GNSSReceiver.SatelliteDataOfInterest(44.0dBHz, z, true, false),
-        (:GPSL1CA, 12) => GNSSReceiver.SatelliteDataOfInterest(42.0dBHz, z, true, false),
+        (:GPSL1CA, 3) => sat(46.0dBHz, true),
+        (:GPSL1CA, 5) => sat(45.0dBHz, true),
+        (:GPSL1CA, 9) => sat(44.0dBHz, false),
+        (:GPSL1CA, 12) => sat(42.0dBHz, false),
     ))
     # `pvt.observations` — the satellites that determined the fix — is a different set from
     # the loop.
@@ -317,13 +320,11 @@ end
 # ignored for no visible reason.
 @testset "CN0 bar colour separates unhealthy from still-settling" begin
     sat(; healthy, ranging_ready, in_lock = true) =
-        GNSSReceiver.SatelliteDataOfInterest{ComplexF64}(
-            45.0dBHz,
-            complex(1.0, 0.0),
-            healthy,
-            false,
-            ranging_ready,
-            in_lock,
+        satellite_data(;
+            cn0 = 45.0dBHz,
+            is_healthy = healthy,
+            is_ranging_ready = ranging_ready,
+            is_in_lock = in_lock,
         )
     color(; kwargs...) = GNSSReceiver.Dashboard._sat_bar_color(sat(; kwargs...))
 
@@ -352,18 +353,6 @@ end
             (h, r) in ((true, true), (true, false), (false, true))
         ),
     ) == 3
-
-    # A summary built through the back-compat positional forms reports as ready and locked, so
-    # an older caller's display is coloured exactly as it was before the fields existed.
-    @test GNSSReceiver.Dashboard._sat_bar_color(
-        GNSSReceiver.SatelliteDataOfInterest(45.0dBHz, complex(1.0, 0.0), true),
-    ) == :green
-    @test GNSSReceiver.Dashboard._sat_bar_color(
-        GNSSReceiver.SatelliteDataOfInterest(45.0dBHz, complex(1.0, 0.0), true, true),
-    ) == :green
-    @test GNSSReceiver.Dashboard._sat_bar_color(
-        GNSSReceiver.SatelliteDataOfInterest(45.0dBHz, complex(1.0, 0.0), true, true, true),
-    ) == :green
 end
 
 @testset "GUI with no data" begin
@@ -387,10 +376,9 @@ end
         Dictionary(
             [(:GPSL1CA, 3), (:GPSL1CA, 12), (:GPSL1CA, 23), (:GPSL1CA, 10)],
             [
-                GNSSReceiver.SatelliteDataOfInterest(
-                    45.0dBHz,
-                    zeros(SVector{2,ComplexF64}),
-                    true,
+                satellite_data(;
+                    cn0 = 45.0dBHz,
+                    prompt = zeros(SVector{2,ComplexF64}),
                 ) for _ = 1:4
             ],
         ),
@@ -423,10 +411,9 @@ end
         Dictionary(
             [(:GPSL1CA, 3), (:GPSL1CA, 12)],
             [
-                GNSSReceiver.SatelliteDataOfInterest(
+                satellite_data(;
                     cn0,
-                    zeros(SVector{2,ComplexF64}),
-                    true,
+                    prompt = zeros(SVector{2,ComplexF64}),
                 ) for cn0 in (-Inf * dBHz, 44.0dBHz)
             ],
         ),
@@ -442,25 +429,21 @@ end
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{SVector{2,ComplexF64}}
     gui_data = GNSSReceiver.GUIData(
         Dictionary(Dict{Tuple{Symbol,Int},sat_data_type}(
-            (:GPSL1CA, 3) => GNSSReceiver.SatelliteDataOfInterest(
-                46.3453dBHz,
-                zeros(SVector{2,ComplexF64}),
-                true,
+            (:GPSL1CA, 3) => satellite_data(;
+                cn0 = 46.3453dBHz,
+                prompt = zeros(SVector{2,ComplexF64}),
             ),
-            (:GPSL1CA, 12) => GNSSReceiver.SatelliteDataOfInterest(
-                42.233dBHz,
-                zeros(SVector{2,ComplexF64}),
-                true,
+            (:GPSL1CA, 12) => satellite_data(;
+                cn0 = 42.233dBHz,
+                prompt = zeros(SVector{2,ComplexF64}),
             ),
-            (:GPSL1CA, 23) => GNSSReceiver.SatelliteDataOfInterest(
-                43.23123dBHz,
-                zeros(SVector{2,ComplexF64}),
-                true,
+            (:GPSL1CA, 23) => satellite_data(;
+                cn0 = 43.23123dBHz,
+                prompt = zeros(SVector{2,ComplexF64}),
             ),
-            (:GPSL1CA, 10) => GNSSReceiver.SatelliteDataOfInterest(
-                45.123467dBHz,
-                zeros(SVector{2,ComplexF64}),
-                true,
+            (:GPSL1CA, 10) => satellite_data(;
+                cn0 = 45.123467dBHz,
+                prompt = zeros(SVector{2,ComplexF64}),
             ),
         )),
         PVTSolution(;
@@ -548,8 +531,10 @@ end
         Dictionary(
             sat_keys,
             [
-                sat_data_type(cn0, zeros(SVector{2,ComplexF64}), true) for
-                cn0 in (no_signal, 45.0dBHz)
+                satellite_data(;
+                    cn0,
+                    prompt = zeros(SVector{2,ComplexF64}),
+                ) for cn0 in (no_signal, 45.0dBHz)
             ],
         ),
         PVTSolution(),
@@ -567,11 +552,9 @@ end
     # rest. The bottom row is spent on a continuation marker instead, so the count of missing
     # satellites is always on screen.
     sat_data_type = GNSSReceiver.SatelliteDataOfInterest{ComplexF64}
+    sat = satellite_data(; cn0 = 45.0dBHz)
     gui_of(prns) = GNSSReceiver.GUIData(
-        Dictionary(
-            [(:GPSL1CA, prn) for prn in prns],
-            [sat_data_type(45.0dBHz, complex(1.0, 0.0), true) for _ in prns],
-        ),
+        Dictionary([(:GPSL1CA, prn) for prn in prns], fill(sat, length(prns))),
         PVTSolution(),
         10.0u"s",
         true,
@@ -639,10 +622,9 @@ end
             Dictionary([:L5], [InterFrequencyBias(5.67u"m", :L1)]),
     )
 
+    sat = satellite_data(; cn0 = 45.0dBHz)
     gd = GNSSReceiver.GUIData(
-        Dictionary(Dict{Tuple{Symbol,Int},sat_data_type}(
-            k => sat_data_type(45.0dBHz, complex(1.0, 0.0), true) for k in keys_
-        )),
+        Dictionary(keys_, fill(sat, length(keys_))),
         pvt,
         42.0u"s",
         true,

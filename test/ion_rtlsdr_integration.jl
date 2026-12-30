@@ -313,8 +313,12 @@ let
         # the signal time of the slip. `sat_data` is built from the track state, so
         # satellites removed on lock loss drop out of the count.
         records = Tuple{Float64,Int}[]
+        times_in_lock = Dict{Tuple{Symbol,Int},Vector{typeof(1.0u"s")}}()
         GNSSReceiver.consume_channel(data_channel) do data
             push!(records, (ustrip(u"s", data.runtime), length(data.sat_data)))
+            foreach(pairs(data.sat_data)) do (key, sat)
+                push!(get!(times_in_lock, key, typeof(sat.time_in_lock)[]), sat.time_in_lock)
+            end
         end
 
         slip_time = slip_after_chunk * chunk_time
@@ -329,6 +333,8 @@ let
         @test minimum(after_slip) < maximum(before_slip)
         # Reacquisition brings satellites back before the run ends.
         @test records[end][2] > minimum(after_slip)
+        # The time in lock shows which satellites were lost: it starts again.
+        @test any(times -> any(<(0.0u"s"), diff(times)), values(times_in_lock))
     end
 
     # Run the same recording with vector tracking: the receiver starts on the vector
