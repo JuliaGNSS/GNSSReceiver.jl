@@ -60,6 +60,12 @@ const ACQUISITION_INTERVAL = 10u"s"
 
 const STAGE_LABEL = "$(uconvert(u"s", N_1S * CHUNK / SAMPLING_FREQ)) signal"
 
+# GNSSSignals 5 calls the nominal chip rate `get_chip_rate`, 4 `get_code_frequency`.
+const _IS_GNSSSIGNALS_5 = isdefined(GNSSSignals, :get_chip_rate)
+_chip_rate(signal) =
+    _IS_GNSSSIGNALS_5 ? GNSSSignals.get_chip_rate(signal) :
+    GNSSSignals.get_code_frequency(signal)
+
 # Coherent integration time (ACQ_CODE_CYCLES code periods) — the main driver of
 # `acquire!` cost, so it goes in the acquisition benchmark's label. Derived from
 # the signal's code length / chip rate rather than hard-coded.
@@ -105,12 +111,6 @@ const _ACQUISITION_INTERVAL_KEYWORD =
     :acquisition_interval : :acquire_every
 _acquisition_interval_keyword(interval) =
     NamedTuple{(_ACQUISITION_INTERVAL_KEYWORD,)}((interval,))
-
-# GNSSSignals 5 calls the nominal chip rate `get_chip_rate`, 4 `get_code_frequency`.
-const _IS_GNSSSIGNALS_5 = isdefined(GNSSSignals, :get_chip_rate)
-_chip_rate(signal) =
-    _IS_GNSSSIGNALS_5 ? GNSSSignals.get_chip_rate(signal) :
-    GNSSSignals.get_code_frequency(signal)
 
 _process(rs, acq_plans, meas, dc; acquisition_interval, kwargs...) =
     process(
