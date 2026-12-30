@@ -1,5 +1,59 @@
 # Changelog
 
+# [8.0.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v7.1.0...v8.0.0) (2026-12-30)
+
+
+* build(deps)!: require SignalChannels 8 and drop PipeChannels ([be06cf1](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/be06cf133c57e2f130ba008298ea44f7ea62c5a6))
+* feat!: take the file readers from SignalChannels ([da9a3e9](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/da9a3e9b0068efafa006fe3dedf9488d458353e4))
+* feat(receive)!: don't repeat the previous solution if a solve fails ([3eb99fa](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/3eb99fab296ab9ec1b30711dde74f4f86f10efaa))
+* feat(receive)!: report how long each satellite has been in lock ([8c57912](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/8c579123e48307aac16914e85c43afd2a0533d01))
+* feat(receive)!: require max_sample_amplitude for Complex{Int16} samples ([be96228](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/be962280d0d9d507c277774cd923f49736db47eb))
+* feat(receive)!: take the number of antennas from the sample channels ([6532d21](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/6532d21f572761b801ad7a930c87cde160d4de46))
+
+
+### Bug Fixes
+
+* pass errors of the samples and the processing on to the consumer ([a50d71d](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/a50d71de12e650e97b58b4e9d2e1b92b3e7d7415))
+
+
+### BREAKING CHANGES
+
+* The field pvt of ReceiverDataOfInterest is nothing if there
+is no new solution, rather than an old or an empty one: check
+isnothing(data.pvt) instead of isnothing(data.pvt.time). This usually applies
+to the last output of a run. ReceiverDataOfInterest and ReceiverState have the
+new field pvt_status.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* SatelliteDataOfInterest has the new field time_in_lock, and
+SatelliteDataOfInterest and ReceiverDataOfInterest can only be constructed
+with all fields.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* receive has no keyword num_ants any more: leave it out. The
+default num_ants of gnss_receiver_gui is NumAnts(1) instead of NumAnts(2).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* receive and gnss_receiver_gui throw an ArgumentError for
+Complex{Int16} samples without max_sample_amplitude. Pass the front-end
+full-scale, or, for the float correlator used so far,
+downconvert_and_correlator = CPUDownconvertAndCorrelator(; threaded = true)
+to receive.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* The chunks of read_files and read_uint8_iq_file are
+overwritten after the next one is taken. Pass reuse_buffers = false to keep
+them, e.g. with collect or tee. The keyword read_measurement! of read_files is
+called unpack_samples!. An integer end_condition no longer reads one chunk
+more than asked for.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* GNSSReceiver requires SignalChannels 8. A SignalChannel, as
+receive takes it, is an AbstractChannel of its matrices rather than of their
+elements, and is built on Base.Channel instead of PipeChannel.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
 # [7.1.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v7.0.0...v7.1.0) (2026-12-20)
 
 
