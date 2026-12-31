@@ -1085,6 +1085,109 @@ end
     @test only(timings).time_of_week == _TRANSMIT_TOW
 end
 
+# A receiver state one second after its solution, which no solve has replaced: the
+# satellites 13 and 14 of the solution are tracked on, and `lose` or `reacquire` are what
+# happened to one of them since.
+function _kept_solution_state()
+    state = _rinex_receiver_state(; prn = 13)
+    other = _rinex_receiver_state(; prn = 14)
+    key = :GPSL1CA
+    state = @set state.track_state = add_satellite(
+        state.track_state,
+        key,
+        get_tracked_sat(other.track_state, key, 14),
+    )
+    state = @set state.receiver_sat_states =
+        (; key => merge(state.receiver_sat_states[key], other.receiver_sat_states[key]))
+    @set state.pvt.observations = merge(state.pvt.observations, other.pvt.observations)
+end
+function _one_second_on(state)
+    sat_states = map(state.receiver_sat_states.GPSL1CA) do sat_state
+        # 50 bits of LNAV further on.
+        decoder =
+            GNSSDecoder.GNSSDecoderState(sat_state.decoder; num_bits_since_time_reference = 50)
+        setproperties(sat_state; decoder, time_in_lock = sat_state.time_in_lock + 1.0u"s")
+    end
+    setproperties(
+        state;
+        receiver_sat_states = (; GPSL1CA = sat_states),
+        runtime = state.runtime + 1.0u"s",
+        pvt_status = PositionVelocityTime.insufficient_observations,
+    )
+end
+# Lost: removed from tracking, as `remove_lost_satellites` does. Its `ReceiverSatState` stays.
+_lose(state, prn) = @set state.track_state =
+    remove_satellite(state.track_state; prn, group_key = :GPSL1CA)
+# Lost and acquired again: tracked, with a decoder `decoder`, for less time than has passed
+# since the solution.
+function _reacquire(state, prn, decoder; time_in_lock = 0.5u"s")
+    sat_states = map(state.receiver_sat_states.GPSL1CA) do sat_state
+        sat_state.prn == prn || return sat_state
+        setproperties(sat_state; decoder, time_in_lock)
+    end
+    @set state.receiver_sat_states = (; GPSL1CA = sat_states)
+end
+# The satellite lines of each epoch written for the solution's own chunk and for
+# `later_state`, one second on.
+function _epochs_of_kept_solution(later_state)
+    obs_file = joinpath(mktempdir(), "kept.obs")
+    logger = GNSSReceiver.RinexLogger(
+        RinexConfig(; obs_file, nav_file = nothing),
+        ((GPSL1CA(),),),
+        (0.0Hz,);
+        approximate_year = 2020,
+        # The solution is carried on for two of these.
+        pvt_update_interval = 1.0u"s",
+    )
+    GNSSReceiver.log_rinex!(logger, _kept_solution_state())
+    GNSSReceiver.log_rinex!(logger, later_state)
+    close(logger)
+    @test !istaskfailed(logger.task)
+    lines = readlines(obs_file)
+    body = lines[(findfirst(line -> occursin("END OF HEADER", line), lines)+1):end]
+    starts = findall(line -> startswith(line, ">"), body)
+    [body[(from+1):(to-1)] for (from, to) in zip(starts, [starts[2:end]; length(body) + 1])]
+end
+_prns(epoch) = [line[1:3] for line in epoch]
+
+@testset "A satellite lost since the solution is left out" begin
+    # Both still tracked: both are written.
+    state = _one_second_on(_kept_solution_state())
+    @test _prns.(_epochs_of_kept_solution(state)) == [["G13", "G14"], ["G13", "G14"]]
+
+    epochs = _epochs_of_kept_solution(_lose(state, 14))
+    @test _prns.(epochs) == [["G13", "G14"], ["G13"]]
+    # The other one is written as ever.
+    pseudorange, _, _, _ = _obs_fields(only(last(epochs)), 4)
+    @test _obs_value(pseudorange) ≈ 0.07 * 299792458.0 rtol = 1e-9
+
+    # Without a satellite left there is no epoch, rather than an empty one.
+    @test _prns.(_epochs_of_kept_solution(_lose(_lose(state, 13), 14))) == [["G13", "G14"]]
+end
+
+@testset "A satellite reacquired since the solution is left out" begin
+    state = _one_second_on(_kept_solution_state())
+    # Its decoder was reset and has no time of week yet.
+    reset = GNSSDecoder.reset_decoder_state!(
+        _decoder_with(GPSL1CA(), 14, _gps_lnav_data()),
+    )
+    @test isnothing(GNSSDecoder.get_decoded_time_of_week(reset))
+    epochs = _epochs_of_kept_solution(_reacquire(state, 14, reset))
+    @test _prns.(epochs) == [["G13", "G14"], ["G13"]]
+    # Nor is it written once it has one again: the solution did not use this tracking of it,
+    # whose code loop may still be settling.
+    decoded = _decoder_with(GPSL1CA(), 14, _gps_lnav_data(; TOW = 82597))
+    epochs = _epochs_of_kept_solution(_reacquire(state, 14, decoded))
+    @test _prns.(epochs) == [["G13", "G14"], ["G13"]]
+
+    # Nor is any satellite without a time of week, however long it has been in lock.
+    epochs = _epochs_of_kept_solution(_reacquire(state, 14, reset; time_in_lock = 4.0u"s"))
+    @test _prns.(epochs) == [["G13", "G14"], ["G13"]]
+
+    lost_and_reacquired = _reacquire(_lose(state, 13), 14, reset)
+    @test _prns.(_epochs_of_kept_solution(lost_and_reacquired)) == [["G13", "G14"]]
+end
+
 @testset "RINEX navigation file from a decoded message" begin
     directory = mktempdir()
     nav_file = joinpath(directory, "nav.nav")

@@ -62,7 +62,7 @@ on the tracking loop. `close` stops it and blocks until the files are complete.
 Observations start at the first fix, which gives the receive time of every chunk after it
 (carried on from the latest solution for at most two `pvt_update_interval`s). Each epoch is
 steered onto an integer multiple of `config.interval` in the file's time system and written
-for the satellites of the PVT solution; see
+for the satellites of the PVT solution, except those lost since, even if reacquired; see
 [Epoch times, pseudoranges and the receiver clock](@ref). Ephemerides need no fix and are
 offered to the navigation writer on their own `config.interval` cadence.
 """

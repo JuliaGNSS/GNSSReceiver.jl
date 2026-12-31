@@ -113,20 +113,44 @@ function warn_interval_below_chunk(logger::RinexLogger)
     nothing
 end
 
+# Whether a satellite of the PVT solution can still be measured, `time_since_solution` [s]
+# after it. The solution is kept until the next one, so a satellite may have been lost since:
+# it is no longer tracked, or it was reacquired. Then it has been in lock for less time than
+# has passed, its decoder was reset, and its loops may not have settled again.
+function is_measurable_since_solution(
+    receiver_state,
+    group_key,
+    prn,
+    time_since_solution,
+)
+    prn in keys(get_tracked_sats(receiver_state.track_state, group_key)) || return false
+    sat_state = receiver_state.receiver_sat_states[group_key][prn]
+    ustrip(s, sat_state.time_in_lock) > time_since_solution &&
+        !isnothing(get_decoded_time_of_week(sat_state.decoder))
+end
+
 # Build one observation epoch, steered onto `timing`'s nominal epoch, from the satellites of
-# the PVT solution.
+# the PVT solution that have been tracked without a break since. `nothing` if none is left.
 function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTiming)
     track_state = receiver_state.track_state
     propagation = timing.propagation
+    time_since_solution =
+        ustrip(s, receiver_state.runtime) - logger.epoch_grid.solution_runtime
     # Group the per-signal observations by satellite: a satellite tracked on several signals
     # contributes one RINEX record carrying each signal's observation types. `SatObs` takes
     # their placement from the header, so they are collected by descriptor and in any order.
     satellites = Dict{Tuple{Char,Int},Vector{Pair{String,ObsValue}}}()
-    # The satellites of the PVT solution are exactly those with a decoded time of week, and
-    # so the only ones a transmit time — and hence a pseudorange — exists for.
+    # The satellites of the PVT solution had a decoded time of week, and so a transmit time
+    # and a pseudorange.
     for (group_key, prn) in keys(receiver_state.pvt.observations)
         layout = get(logger.layouts, group_key, nothing)
         isnothing(layout) && continue
+        is_measurable_since_solution(
+            receiver_state,
+            group_key,
+            prn,
+            time_since_solution,
+        ) || continue
         sat_state = get_tracked_sat(track_state, group_key, prn)
         decoder = receiver_state.receiver_sat_states[group_key][prn].decoder
         # Doppler on GNSS time, the receiver oscillator's common-mode offset removed, as the
