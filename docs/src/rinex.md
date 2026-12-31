@@ -182,13 +182,15 @@ clock, this receiver steers the *epochs*:
     time, and leans on the reported clock offset to explain the difference.)
 
 Gaps in the epoch sequence mean what they say: the receiver had no fix for those seconds
-(fewer than four usable satellites). RINEX allows them and post-processing handles them, but
-they are real missing data, not a rate artefact.
+(fewer than four usable satellites), or had lost every satellite of the last one. RINEX allows
+them and post-processing handles them, but they are real missing data, not a rate artefact.
 
 Pseudoranges are formed from the satellite transmit times of the PVT solution, so they are
 exactly the ranges the reported fix was computed from. This also means **only satellites
 that contributed to the fix carry observations**: a satellite still decoding its navigation
-message has no transmit time, and hence no pseudorange to report.
+message has no transmit time, and hence no pseudorange to report. Where a solution is carried
+on, a satellite lost since is left out, also if it was reacquired: it is written again once it
+contributes to a new solution. An epoch without any satellite left is not written.
 
 One consequence is worth spelling out. The tracking loops measure against the receiver's own
 oscillator, so its frequency error appears as a **common-mode Doppler** on every satellite —
