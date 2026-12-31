@@ -4,18 +4,10 @@ function spawn_rinex_writer(channel::Channel{RinexRecord}, obs_writer, nav_write
     Base.errormonitor(
         Threads.@spawn try
             for record in channel
-                if !isnothing(nav_writer)
-                    # The header may still be replaced until the first ephemeris is written,
-                    # which is how the ionosphere and UTC records — broadcast minutes after
-                    # the first ephemeris — reach the file at all. An ephemeris that does
-                    # not fit its fields is left out by the writer (`overflow = :skip`).
-                    header_written(nav_writer) ||
-                        set_header!(nav_writer, record.nav_header)
-                    foreach(
-                        ephemeris -> write_ephemeris!(nav_writer, ephemeris),
-                        record.ephemerides,
-                    )
-                end
+                # Adds the header records until the first record is written, and leaves out
+                # the records the file has and those that do not fit their fields
+                # (`overflow = :skip`).
+                isnothing(nav_writer) || write_navigation!(nav_writer, record.navigation)
                 (isnothing(obs_writer) || isnothing(record.epoch)) && continue
                 # The receiver's own position and the broadcast leap seconds are known no
                 # earlier than the first epoch — which is the epoch that writes the header,

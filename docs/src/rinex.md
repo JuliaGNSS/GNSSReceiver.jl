@@ -1,9 +1,9 @@
 # RINEX Output
 
 [`receive`](@ref) can write the measurements it makes, and the ephemerides it decodes,
-straight to **RINEX 3.05** files while it runs — the interchange format every GNSS
-post-processing tool reads (RTKLIB, gLAB, GAMIT, the IGS archives). That turns a run of this
-receiver into an observation file you can post-process for a precise position, compare
+straight to **RINEX** files while it runs, in version 3.05 or 4.02 — the interchange format
+GNSS post-processing tools read (RTKLIB, gLAB, GAMIT, the IGS archives). That turns a run of
+this receiver into an observation file you can post-process for a precise position, compare
 against a reference station, or archive.
 
 RINEX output is **off by default**. Switch it on with the `write_rinex` keyword:
@@ -41,6 +41,34 @@ That run writes `recordings/ROOF12DEU_R_20200010000_01H_01S_GO.rnx` and
 `recordings/ROOF12DEU_R_20200010000_01H_GN.rnx`. Set `obs_file` or `nav_file` to a path of
 your own to name a file yourself, or to `nothing` to skip it.
 
+## RINEX versions
+
+The files are RINEX 3.05 by default. RINEX 4.02 holds more of what the satellites broadcast:
+
+```julia
+write_rinex = RinexConfig(; version = 4.02, leap_seconds = 18)
+```
+
+**Many programs, RTKLIB among them, do not read version 4 navigation files yet**, and may
+misread them without an error, so check yours first.
+
+!!! note "The default will change"
+
+    The next breaking release will write RINEX 4.02 by default. Give `version = 3.05` where
+    the files have to stay at it.
+
+|                                               | 4.02                                       | 3.05                                            |
+|:--------------------------------------------- |:------------------------------------------ |:----------------------------------------------- |
+| Ephemerides                                   | every message that broadcasts them         | GPS LNAV, Galileo I/NAV and F/NAV, BeiDou D1/D2 |
+| Ionosphere and system time offsets            | records, written whenever they are decoded | header, if decoded before the first ephemeris   |
+| Earth orientation parameters                  | records                                    | —                                               |
+| `LEAP SECONDS` in the navigation header       | compulsory                                 | optional                                        |
+| `SYS / PHASE SHIFT` in the observation header | —                                          | one per carrier phase                           |
+
+GPS broadcasts the leap seconds only every 12.5 minutes, usually after the navigation header
+is written. A 4.02 navigation file without them warns, so give the count where it is known:
+`RinexConfig(; leap_seconds = 18)`. It is written to both files.
+
 ## File names
 
 The names come from [RINEXParser's](https://github.com/JuliaGNSS/RINEXParser.jl)
@@ -49,7 +77,7 @@ the convention's own fields rather than anything this package invents:
 
 | Field                | Where it comes from                                                                                                                                                                                                              |
 |:-------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `XXXXMRCCC` site     | the `marker_name` of `obs_header`, which RINEX 3 expects to *be* the nine-character site identification — one is taken apart into station, monument, receiver and country, any other marker name yields the station alone (`"ROOF-1"` → `ROOF00XXX`) |
+| `XXXXMRCCC` site     | the `marker_name` of `obs_header`, which RINEX expects to *be* the nine-character site identification — one is taken apart into station, monument, receiver and country, any other marker name yields the station alone (`"ROOF-1"` → `ROOF00XXX`) |
 | `R` data source      | always "from receiver data"                                                                                                                                                                                                      |
 | `YYYYDDDHHMM` start  | the first epoch the run stamped, in GNSS system time; a navigation file without observations takes the `toc` of its first ephemeris                                                                                             |
 | `PPU` file period    | `period`, or `00U` where the length of the run was not planned                                                                                                                                                                   |
@@ -61,7 +89,7 @@ until its first fix — long after the files have to be open, since an unwritabl
 fail at the `receive` call. So the files are written to temporary `*.rnx.part` files in
 `directory` and named when they are closed, by RINEXParser's `RinexDirectory`. Rerunning the
 same recording therefore lands on the same names and replaces the files. A file with no data
-to name it by — a run that never got a fix, a navigation file that never got an ephemeris —
+to name it by — a run that never got a fix, a navigation file that never got a record —
 is not kept; give `obs_file` and `nav_file` paths to keep header-only files of such a run.
 
 Names are placed in `directory`, which also prefixes a relative `obs_file` or `nav_file`; an
@@ -91,36 +119,40 @@ receiver measures:
 | `D…`  | Doppler (Hz)                 | carrier Doppler of the tracking loops                         |
 | `S…`  | Signal strength (dB-Hz)      | `estimate_cn0`                                                |
 
-The observation codes come from the constellation code tables of RINEX 3.05 — Table 14
-(GPS), 16 (Galileo) and 19 (BDS), as RINEXParser's `observation_code` gives them — and name
-the signal the receiver actually ranges on — for a [`CombinedSignal`](@ref) that is the pilot, so
+The observation codes come from the constellation code tables of RINEX 4.02 — Table 10
+(GPS), 12 (Galileo) and 15 (BDS), which 3.05 agrees with, as RINEXParser's
+`observation_code` gives them. They name the signal the receiver actually ranges on — for a [`CombinedSignal`](@ref) that is the pilot, so
 `CombinedSignal(GalileoE1C(), GalileoE1B())` is written as `C1C`/`L1C`/`D1C`/`S1C` under
 satellite system `E`. A satellite tracked on several signals or bands appears once per
 epoch, with each signal in its own column, and several constellations produce one mixed (`M`) file.
 
 The **navigation file** carries the decoded broadcast ephemerides, deduplicated so each is
-written exactly once, plus the ionosphere (Klobuchar / NeQuick), time-system (UTC, GGTO) and
-leap-second header records as satellites broadcast them, the latest set of each kind
-(BeiDou's per transmitting satellite and hour). The leap seconds of a mixed file are the
-GPS-counted record where a satellite has sent one. Week numbers the message
+written exactly once, the ionosphere models (Klobuchar, NeQuick-G, BDGIM), the system time
+offsets (UTC, GGTO), the Earth orientation parameters and the leap seconds, as satellites
+broadcast them. In a 3.05 file the ionosphere and time offsets are header records, the latest
+set of each kind (BeiDou's per transmitting satellite and hour), and those without a header
+record — BDGIM and the Earth orientation parameters — are left out. The leap seconds of a
+mixed file are the GPS-counted record where a satellite has sent one. Week numbers the message
 broadcasts truncated — the 8-bit UTC and leap-second weeks, Galileo's 6-bit GGTO week — are
 written as the continuous week RINEX asks for, and an ephemeris broadcast across a week
 boundary is filed under the week of its `toe`.
 
 !!! note "Which navigation messages can be written"
 
-    RINEX 3.05 defines broadcast-ephemeris records for **GPS LNAV** (L1 C/A), for **Galileo
-    I/NAV** (E1B, E5b) and **F/NAV** (E5a), and for **BeiDou D1/D2** (B1I, B3I). The GPS
-    CNAV and CNAV-2 messages (L5, L2C, L1C), the BeiDou B-CNAV messages (B1C, B2a, B2b) and
-    Galileo's E6 C/NAV broadcast a quasi-Keplerian ephemeris that RINEX only gained a record
-    for in version 4, so those satellites are logged with a warning and contribute
-    observations but no ephemerides. Their *observations* are unaffected, and an external
-    navigation file can supply the orbits.
+    Both versions define broadcast-ephemeris records for **GPS LNAV** (L1 C/A), for
+    **Galileo I/NAV** (E1B, E5b) and **F/NAV** (E5a), and for **BeiDou D1/D2** (B1I, B3I).
+    RINEX 4.02 also has them for the **GPS CNAV** and **CNAV-2** messages (L5, L2C, L1C) and
+    the **BeiDou B-CNAV** messages (B1C, B2a, B2b). These send the group delays apart from
+    the orbit, GPS only every few minutes, and their record waits for them. In a 3.05 file
+    those satellites are logged with a warning and contribute observations but no
+    ephemerides, as are those of Galileo's E6 C/NAV, which broadcasts none, in both versions.
+    Their *observations* are unaffected, and an external navigation file can supply the
+    orbits.
 
 !!! note "The one signal that cannot be written at all"
 
-    Galileo **E5a-QP** is new in OS SIS ICD Issue 2.2, published after RINEX 3.05, whose
-    Galileo codes cover only E5a I, Q and I+Q. There is no observation code to write it
+    Galileo **E5a-QP** is new in OS SIS ICD Issue 2.2, and the Galileo codes of RINEX cover
+    only E5a I, Q and I+Q. There is no observation code to write it
     under, so enabling RINEX output for a run that ranges on it is an error rather than a
     guess at a code that means a different signal.
 
@@ -145,8 +177,9 @@ are handled here rather than left to the reader of the file:
 
 The same care runs through the header records. BeiDou's broadcast leap seconds are BDT −
 UTC, 14 fewer than the GPS − UTC a blank time-system field is read as, and its event week
-and day count from the BDT epoch — so the `LEAP SECONDS` record names `BDT`, without which
-its numbers would be read as GPS ones. And a BDS ionosphere record carries the satellite and
+and day count from the BDT epoch — so the `LEAP SECONDS` record of a 3.05 file names `BDT`,
+without which its numbers would be read as GPS ones. RINEX 4 counts GPS time only, and the
+record is converted. And a BDS ionosphere record in a 3.05 header carries the satellite and
 the hour of the day it was broadcast on, which RINEX makes mandatory for BeiDou alone: it
 transmits several parameter sets a day, and nothing else tells them apart.
 
@@ -240,12 +273,12 @@ its pseudorange, Doppler and C/N₀ and a blank phase. An observable too wide fo
 — a pseudorange off a wrongly decoded time of week — is written blank, with a warning,
 rather than dropping the epoch.
 
-RINEX 3.05 requires every phase aligned with its band's reference signal (Table A23). The
-phase this receiver measures is that of the signal it ranges on, which for a pilot is not the
-reference: Galileo `L1C` is half a cycle off `L1B`, GPS and Galileo `L5Q` a quarter off
-`L5I`. The correction Table A23 gives is added to it and stated in the header's
-`SYS / PHASE SHIFT` records; a reference signal's record is blank. The BDS-3 pilots, which the
-table only says must be aligned, take the quarter cycle RTKLIB uses.
+RINEX requires every phase aligned with its band's reference signal (4.02 Table A45, 3.05
+Table A23). The phase this receiver measures is that of the signal it ranges on, which for a
+pilot is not the reference: Galileo `L1C` is half a cycle off `L1B`, GPS and Galileo `L5Q` a quarter off
+`L5I`. The correction Table A23 gives is added to it, and stated in the `SYS / PHASE SHIFT`
+records of a 3.05 header, where a reference signal's record is blank; RINEX 4 deprecated them.
+The BDS-3 pilots, which the table only says must be aligned, take the quarter cycle RTKLIB uses.
 
 When a satellite drops out of lock or out of phase lock, or its polarity changes within an
 arc, the arc ends, and the first epoch of the next one carries the **loss-of-lock indicator**

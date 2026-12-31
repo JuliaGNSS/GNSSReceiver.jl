@@ -4,7 +4,7 @@
 """
     RinexConfig(; kwargs...)
 
-Where and how [`receive`](@ref) writes RINEX 3.05 files when its `write_rinex` keyword is
+Where and how [`receive`](@ref) writes RINEX files when its `write_rinex` keyword is
 enabled. Pass it as `write_rinex = RinexConfig(...)`; `write_rinex = true` uses the
 defaults below.
 
@@ -31,10 +31,16 @@ defaults below.
     site of a derived file name: a nine-character site identification `XXXXMRCCC` gives its
     station, monument, receiver and country, any other marker name the station alone.
   - `leap_seconds`: current GPS-UTC leap-second count for the `LEAP SECONDS` header
-    record, as a count or a `RINEXParser.LeapSeconds` naming the event and the time system
-    it counts in. Left `nothing` it is filled from the navigation message *if* a satellite
-    has broadcast it by the time the header is written (GPS sends it on subframe 4 page 18,
-    only every 12.5 min, so usually it has not).
+    record of both files, as a count or a `RINEXParser.LeapSeconds` naming the event and the
+    time system it counts in. Left `nothing` it is filled from the navigation message *if* a
+    satellite has broadcast it by the time the header is written (GPS sends it on subframe 4
+    page 18, only every 12.5 min, so usually it has not). A 4.02 navigation file has to have
+    the record, and one written without it warns, so give the count where it is known.
+  - `version`: the RINEX version of both files, `3.05` (the default) or `4.02`. Only 4.02 has
+    records for the ephemerides of the GPS and BeiDou CNAV messages, but many programs, RTKLIB
+    among them, do not read its navigation files yet and may misread them without an error.
+    The default will change to 4.02 in the next breaking release, so give `version = 3.05`
+    where the files have to stay at it.
 
 # Derived file names
 
@@ -44,7 +50,7 @@ written to a temporary `*.rnx.part` file in `directory` and named when it is clo
 (RINEXParser's `RinexDirectory`): the observation file after its first epoch, the navigation
 file after the observation file of the same run, or after its first ephemeris where there is
 none. A rerun of the same recording lands on the same names and replaces the files. A file
-with no data to name it by — no epoch, or no ephemeris — is not kept.
+with no data to name it by — no epoch, or no navigation record — is not kept.
 """
 Base.@kwdef struct RinexConfig
     directory::String = "."
@@ -55,6 +61,8 @@ Base.@kwdef struct RinexConfig
     country::Union{Nothing,String} = nothing
     obs_header::NamedTuple = (;)
     leap_seconds::Union{Nothing,Int,LeapSeconds} = nothing
+    # TODO: change the default to 4.02, RINEXParser's own, in the next breaking release.
+    version::Float64 = 3.05
 end
 
 # `write_rinex = false` / `true` / `RinexConfig(...)`: normalise the flag form to either
@@ -136,12 +144,14 @@ rinex_target(config::RinexConfig, ::Symbol; session = nothing, with_marker_name 
         naming_keywords(config; with_marker_name)...,
     )
 
-# The navigation header a writer starts with, until the first record brings the decoded
-# corrections. Its satellite system, which the name reports, is settled by the configuration
-# before a single ephemeris is decoded (RINEXParser's `nav_satellite_system`) — the same
-# choice [`build_nav_records`](@ref) makes.
-initial_nav_header(satellite_systems) =
-    RinexNavHeader(; satellite_system = nav_satellite_system(satellite_systems))
+# The navigation header a writer starts with, which `write_navigation!` adds the decoded
+# header records to until the first record is written. Its satellite system, which the name
+# reports, is settled by the configuration before a single ephemeris is decoded
+# (RINEXParser's `nav_satellite_system`).
+initial_nav_header(config::RinexConfig, satellite_systems) = RinexNavHeader(;
+    satellite_system = nav_satellite_system(satellite_systems),
+    leap_seconds = config.leap_seconds,
+)
 
 # The observation-header metadata a configuration that gives none writes over RINEXParser's
 # own defaults (`marker_type = "GEODETIC"`): RINEX placeholders, and this receiver as the
@@ -177,7 +187,7 @@ initial_obs_header(config::RinexConfig, obs_codes, phase_shifts = PhaseShift[]) 
         obs_header_metadata(config)...,
         obs_codes,
         # The phases are aligned with their bands' reference signals; a reference
-        # signal's own code is written blank.
+        # signal's own code is written blank. A 4.02 file does not state the corrections.
         phase_shifts,
         receiver_version = string(pkgversion(@__MODULE__)),
         # The C/N₀ observations are in dB-Hz.

@@ -4,14 +4,15 @@
 # `observation_codes`); the carrier-phase alignment and the per-group layout the logger
 # writes them by are the receiver's.
 
-# RINEX 3.05 requires every carrier phase in a file aligned with its band's reference signal
-# (section 5.2.12, Table A23), and the header to state the correction that aligned each code
-# (`SYS / PHASE SHIFT`). The tracked phase is the ranging signal's own carrier: Tracking
-# steers the prompt of a group's ranging signal onto the real axis, which for a pilot is not
-# the band's reference. RINEXParser carries the table (`phase_correction`). For the BDS-3
-# pilots the table only says they must be aligned to their data components: the direction
-# of the quarter cycle between them depends on how a receiver tracks them, so it is this
-# receiver's own correction to state, here with the sign RTKLIB writes.
+# RINEX requires every carrier phase in a file aligned with its band's reference signal
+# (section 5.2.12, Table A45 of 4.02 and A23 of 3.05), and 3.05 the header to state the
+# correction that aligned each code (`SYS / PHASE SHIFT`). The tracked phase is the ranging
+# signal's own carrier: Tracking steers the prompt of a group's ranging signal onto the real
+# axis, which for a pilot is not the band's reference. RINEXParser carries the table
+# (`phase_correction`). For the BDS-3 pilots the table only says they must be aligned to
+# their data components: the direction of the quarter cycle between them depends on how a
+# receiver tracks them, so it is this receiver's own correction to state, here with the sign
+# RTKLIB writes.
 const BDS_PILOT_PHASE_CORRECTIONS = Dict(('C', "L1P") => 0.25, ('C', "L5P") => 0.25)
 
 # The correction [cycles] that aligns the carrier phase `code` of `satellite_system` with
@@ -22,7 +23,7 @@ function rinex_phase_shift(satellite_system::Char, code::AbstractString)
     if isnothing(correction)
         haskey(BDS_PILOT_PHASE_CORRECTIONS, (satellite_system, code)) || throw(
             ArgumentError(
-                "RINEX 3.05 Table A23 gives no phase alignment for $satellite_system " *
+                "RINEX gives no phase alignment for $satellite_system " *
                 "$code, so its carrier phase cannot be written",
             ),
         )
