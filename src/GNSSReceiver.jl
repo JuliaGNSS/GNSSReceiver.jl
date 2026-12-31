@@ -56,7 +56,7 @@ using Unitful: m, s, ms, Hz, dBHz, dB, °, uconvert, NoUnits
 # Sample channel primitives, the readers for recorded files (re-exported below) and SoapySDR
 # device streaming come from their own packages.
 # The SDR streaming (`stream_data` / `SDRChannelConfig`) comes from SignalChannels' SoapySDR
-# extension, which `using SoapySDR` above loads. RINEX 3.05 file formatting lives in its own
+# extension, which `using SoapySDR` above loads. RINEX file formatting lives in its own
 # receiver-agnostic package, and so does the mapping of GNSSDecoder's messages and
 # GNSSSignals' signals onto its records, in its package extensions; `rinex/` is only the
 # glue that turns receiver state into its record types.
@@ -76,16 +76,13 @@ using RINEXParser:
     write_epoch!,
     RinexNavHeader,
     RinexNavWriter,
-    GPSEphemeris,
-    GalileoEphemeris,
-    BeiDouEphemeris,
     LeapSeconds,
     PhaseShift,
     phase_correction,
-    write_ephemeris!,
-    rinex_ephemeris,
+    NavigationRecords,
+    navigation_records,
+    write_navigation!,
     has_rinex_ephemeris,
-    add_header_records!,
     observation_code,
     observation_codes,
     nav_satellite_system,
@@ -790,7 +787,7 @@ function gnss_receiver_gui(;
     # Front-end full-scale, required only when `stream_type` is `Complex{Int16}` (the
     # integer downconvert-and-correlator); ignored for float stream types (see `receive`).
     max_sample_amplitude = nothing,
-    # RINEX 3.05 recording: `false`, `true`, or a `RinexConfig` (see `receive`).
+    # RINEX recording: `false`, `true`, or a `RinexConfig` (see `receive`).
     write_rinex::Union{Bool,RinexConfig} = false,
 ) where {N}
     signals = as_signals(signal)

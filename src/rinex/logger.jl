@@ -1,14 +1,14 @@
 # `RinexLogger`: turns the receiver state of each processed chunk into the records the
 # writer task puts into the files.
 
-# One RINEX update: a finished observation epoch (`nothing` before the first fix), the
-# ephemerides to offer the navigation writer (which drops the ones it has already written),
-# and the header material that only exists once there is a fix. Immutable, so the writer
-# task owns it outright while the tracking loop moves on.
+# One RINEX update: a finished observation epoch (`nothing` before the first fix), what the
+# decoders have for the navigation writer (which drops the records it has already written;
+# `nothing` without a navigation file), and the header material that only exists once there
+# is a fix. It shares nothing with the receiver state, so the writer task owns it outright
+# while the tracking loop moves on.
 struct RinexRecord
     epoch::Union{Nothing,ObsEpoch}
-    ephemerides::Vector{Union{GPSEphemeris,GalileoEphemeris,BeiDouEphemeris}}
-    nav_header::RinexNavHeader
+    navigation::Union{Nothing,NavigationRecords}
     approx_position::NTuple{3,Float64}
     leap_seconds::Union{Nothing,Int,LeapSeconds}
 end
@@ -54,7 +54,7 @@ end
     RinexLogger(config, band_signals, interm_freqs; approximate_year,
                 pvt_update_interval = 100ms)
 
-Turns the receiver state of each processed chunk into RINEX 3.05 output. [`receive`](@ref)
+Turns the receiver state of each processed chunk into RINEX output. [`receive`](@ref)
 builds one when its `write_rinex` keyword is enabled and calls [`log_rinex!`](@ref) once
 per chunk; the files are written by a task this constructor spawns, so no file I/O happens
 on the tracking loop. `close` stops it and blocks until the files are complete.
@@ -63,8 +63,8 @@ Observations start at the first fix, which gives the receive time of every chunk
 (carried on from the latest solution for at most two `pvt_update_interval`s). Each epoch is
 steered onto an integer multiple of `config.interval` in the file's time system and written
 for the satellites of the PVT solution, except those lost since, even if reacquired; see
-[Epoch times, pseudoranges and the receiver clock](@ref). Ephemerides need no fix and are
-offered to the navigation writer on their own `config.interval` cadence.
+[Epoch times, pseudoranges and the receiver clock](@ref). Navigation records need no fix and
+are offered to the navigation writer on their own `config.interval` cadence.
 """
 Base.@kwdef mutable struct RinexLogger
     config::RinexConfig
@@ -101,12 +101,12 @@ Base.@kwdef mutable struct RinexLogger
         Dict{Tuple{Symbol,Int},Tuple{Int,Float64}}()
     epoch_grid::ObsEpochGrid
     clock::ReceiverClockPhase = ReceiverClockPhase()
-    # Receiver time [s] the ephemerides were last offered at.
+    # Receiver time [s] the navigation records were last offered at.
     last_nav_runtime::Float64 = -Inf
     # Chunks processed so far, which identifies the arcs still alive (see
     # [`CarrierPhaseAccumulator`](@ref)).
     chunk_count::Int = 0
-    # Signals whose navigation message RINEX 3.05 cannot express, warned about once each,
+    # Signals whose ephemerides the RINEX version has no record for, warned about once each,
     # and whether a chunk longer than the epoch interval was.
     warned_signals::Set{Symbol} = Set{Symbol}()
     warned_interval::Bool = false
@@ -126,14 +126,19 @@ function RinexLogger(
     # fails at the `receive` call. A file named by the convention is named when it is
     # closed, from its first epoch (see `RinexConfig`). An observation value too wide for
     # its field — a pseudorange off a wrongly decoded time of week — is written blank rather
-    # than costing the epoch of every other satellite; an ephemeris with a value too wide
-    # for its field is left out.
+    # than costing the epoch of every other satellite; a navigation record with a value too
+    # wide for its field is left out.
     header =
         isnothing(config.obs_file) ? nothing :
         initial_obs_header(config, obs_codes, rinex_phase_shifts(layouts))
     obs_writer =
         isnothing(header) ? nothing :
-        RinexObsWriter(rinex_target(config, config.obs_file), header; overflow = :blank)
+        RinexObsWriter(
+            rinex_target(config, config.obs_file),
+            header;
+            config.version,
+            overflow = :blank,
+        )
     nav_writer = try
         isnothing(config.nav_file) ? nothing :
         RinexNavWriter(
@@ -143,7 +148,8 @@ function RinexLogger(
                 session = obs_writer,
                 with_marker_name = isnothing(obs_writer),
             ),
-            initial_nav_header(satellite_systems);
+            initial_nav_header(config, satellite_systems);
+            config.version,
             overflow = :skip,
         )
     catch
@@ -203,7 +209,7 @@ end
 
 Advance the RINEX output by one processed chunk: keep every tracked satellite's continuous
 carrier phase up to date and hand the writer task a finished observation epoch whenever a
-fresh PVT solution crosses the next nominal epoch, plus the current ephemerides.
+fresh PVT solution crosses the next nominal epoch, plus the current navigation records.
 
 The carrier phase has to be accumulated on *every* chunk — that is what keeps its
 whole-cycle count exact, see [`CarrierPhaseAccumulator`](@ref) — so this is called for all
@@ -216,7 +222,7 @@ function log_rinex!(logger::RinexLogger, receiver_state)
     update_carrier_phases!(logger, receiver_state, runtime)
 
     timing = obs_epoch_timing(logger, receiver_state)
-    # Ephemerides need no fix, so they run on their own cadence off the signal runtime.
+    # Navigation records need no fix, so they run on their own cadence off the signal runtime.
     nav_due =
         !isnothing(logger.config.nav_file) &&
         runtime - logger.last_nav_runtime >= ustrip(s, logger.config.interval)
@@ -224,14 +230,15 @@ function log_rinex!(logger::RinexLogger, receiver_state)
     logger.last_nav_runtime = runtime
 
     epoch = isnothing(timing) ? nothing : build_obs_epoch(logger, receiver_state, timing)
-    ephemerides, nav_header = build_nav_records(logger, receiver_state)
+    navigation = build_nav_records(logger, receiver_state)
+    broadcast_leap_seconds =
+        isnothing(navigation) ? nothing : navigation.header.leap_seconds
     position = receiver_state.pvt.position
     record = RinexRecord(
         epoch,
-        ephemerides,
-        nav_header,
+        navigation,
         (position[1], position[2], position[3]),
-        something(logger.config.leap_seconds, nav_header.leap_seconds, Some(nothing)),
+        something(logger.config.leap_seconds, broadcast_leap_seconds, Some(nothing)),
     )
     # A closed channel means the writer task is gone (it only ends early on an I/O failure,
     # which it has already reported): drop the record rather than take the run down with it.

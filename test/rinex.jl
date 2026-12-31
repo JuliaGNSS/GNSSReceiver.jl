@@ -109,7 +109,7 @@ _decoder_with(signal, prn, data) = GNSSDecoder.GNSSDecoderState(
 end
 
 @testset "RINEX carrier phases are aligned with their bands' reference signals" begin
-    # RINEX 3.05 Table A23: every phase code this receiver can write is either its band's
+    # RINEX 4.02 Table A45 and 3.05 Table A23: every phase code this receiver can write is either its band's
     # reference signal or carries the correction that aligns it with that reference — the
     # table's, from RINEXParser, or this receiver's where the table gives none.
     # Enumerated from GNSSSignals, so a signal added upstream is covered without a list here.
@@ -141,8 +141,9 @@ end
     # written aligned.
     @test_throws ArgumentError shift('G', "L5X")
 
-    # Ranging on a pilot writes its correction in the header; a reference signal is written
-    # blank, as RINEXParser does for a code no record names.
+    # Ranging on a pilot writes its correction in the header of a 3.05 file; a reference
+    # signal is written blank, as RINEXParser does for a code no record names. RINEX 4
+    # deprecated the records.
     _, layouts = GNSSReceiver.rinex_layout(
         (
             (GPSL1CA(), CombinedSignal(GalileoE1C(), GalileoE1B())),
@@ -158,22 +159,25 @@ end
         (shift.satellite_system, shift.code, shift.correction) for
         shift in GNSSReceiver.rinex_phase_shifts(layouts)
     ] == [('E', "L1C", 0.5), ('E', "L5Q", -0.25), ('G', "L5Q", -0.25)]
-    directory = mktempdir()
-    obs_file = joinpath(directory, "aligned.obs")
-    logger = GNSSReceiver.RinexLogger(
-        RinexConfig(; obs_file, nav_file = nothing),
-        ((GPSL1CA(), CombinedSignal(GalileoE1C(), GalileoE1B())),),
-        (0.0Hz,);
-        approximate_year = 2020,
-    )
-    close(logger)
-    records = filter(line -> occursin("SYS / PHASE SHIFT", line), readlines(obs_file))
+    function phase_shift_records(version)
+        obs_file = joinpath(mktempdir(), "aligned.obs")
+        logger = GNSSReceiver.RinexLogger(
+            RinexConfig(; version, obs_file, nav_file = nothing),
+            ((GPSL1CA(), CombinedSignal(GalileoE1C(), GalileoE1B())),),
+            (0.0Hz,);
+            approximate_year = 2020,
+        )
+        close(logger)
+        filter(line -> occursin("SYS / PHASE SHIFT", line), readlines(obs_file))
+    end
+    @test isempty(phase_shift_records(4.02))
+    records = phase_shift_records(3.05)
     @test any(line -> startswith(line, "G L1C ") && isempty(strip(line[6:60])), records)
     @test any(line -> startswith(line, "E L1C  0.50000"), records)
 end
 
-@testset "A signal RINEX 3.05 cannot name is refused" begin
-    # E5a-QP postdates RINEX 3.05, so asking for it says that, and what to do about it here,
+@testset "A signal RINEX cannot name is refused" begin
+    # RINEX has no code for E5a-QP, so asking for it says that, and what to do about it here,
     # rather than looking like an omission.
     error = try
         GNSSReceiver.rinex_layout(((GalileoE5aQP(),),), (0.0Hz,))
@@ -601,23 +605,35 @@ end
     end
 end
 
-@testset "A navigation message RINEX 3.05 has no record for is reported at once" begin
-    # GPS L5 broadcasts CNAV, which RINEX 3.05 cannot express: the warning comes on the first
-    # chunk, long before the message is complete, and only once.
-    logger = GNSSReceiver.RinexLogger(
-        RinexConfig(; obs_file = nothing, nav_file = joinpath(mktempdir(), "l5.nav")),
-        ((GPSL5I(),),),
-        (0.0Hz,);
-        approximate_year = 2020,
-    )
-    state =
-        (; receiver_sat_states = (; GPSL5I = [(; decoder = GNSSDecoderState(GPSL5I(), 3))]))
-    ephemerides, _ =
-        @test_logs (:warn, r"no navigation record.*GPSL5I") GNSSReceiver.build_nav_records(
-            logger,
-            state,
+@testset "A message without an ephemeris record is reported at once" begin
+    function logger_and_state(signal, version)
+        logger = GNSSReceiver.RinexLogger(
+            RinexConfig(;
+                version,
+                obs_file = nothing,
+                nav_file = joinpath(mktempdir(), "unsupported.nav"),
+            ),
+            ((signal,),),
+            (0.0Hz,);
+            approximate_year = 2020,
         )
-    @test isempty(ephemerides)
+        sat_states = [(; decoder = GNSSDecoderState(signal, 3))]
+        logger, (; receiver_sat_states = (; get_signal_id(signal) => sat_states))
+    end
+    # GPS L5 broadcasts CNAV, which RINEX 3.05 cannot express, and Galileo E6-B no ephemeris
+    # at all: the warning comes on the first chunk, long before the message is complete, and
+    # only once.
+    for (signal, version) in ((GPSL5I(), 3.05), (GalileoE6B(), 4.02))
+        logger, state = logger_and_state(signal, version)
+        warning = Regex("RINEX $version has no ephemeris record.*$(get_signal_id(signal))")
+        navigation =
+            @test_logs (:warn, warning) GNSSReceiver.build_nav_records(logger, state)
+        @test isempty(navigation.records)
+        @test_logs GNSSReceiver.build_nav_records(logger, state)
+        close(logger)
+    end
+    # RINEX 4 has a record for CNAV.
+    logger, state = logger_and_state(GPSL5I(), 4.02)
     @test_logs GNSSReceiver.build_nav_records(logger, state)
     close(logger)
 end
@@ -767,6 +783,20 @@ end
     @test parse.(Int, split(leap[1:24])) == [18, 18, 2185, 7]
     @test count(line -> startswith(line, ">"), lines) == 1
     @test any(line -> occursin("LEAP SECONDS", line), readlines(nav_file))
+
+    # Configured leap seconds are written to both files as given, over the broadcast ones.
+    logger = GNSSReceiver.RinexLogger(
+        RinexConfig(; obs_file, nav_file, leap_seconds = 17),
+        ((GPSL1CA(),),),
+        (0.0Hz,);
+        approximate_year = 2020,
+    )
+    GNSSReceiver.log_rinex!(logger, _rinex_receiver_state(; data))
+    close(logger)
+    for file in (obs_file, nav_file)
+        leap = only(filter(line -> occursin("LEAP SECONDS", line), readlines(file)))
+        @test split(leap[1:60]) == ["17"]
+    end
 end
 
 @testset "A pilot's phase is written aligned with its band's reference signal" begin
@@ -1188,16 +1218,27 @@ end
     @test _prns.(_epochs_of_kept_solution(lost_and_reacquired)) == [["G13", "G14"]]
 end
 
-@testset "RINEX navigation file from a decoded message" begin
+@testset "RINEX $version navigation file from a decoded message" for version in (4.02, 3.05)
     directory = mktempdir()
     nav_file = joinpath(directory, "nav.nav")
     logger = GNSSReceiver.RinexLogger(
-        RinexConfig(; obs_file = nothing, nav_file),
+        RinexConfig(; version, obs_file = nothing, nav_file, leap_seconds = 18),
         ((GPSL1CA(),),),
         (0.0Hz,);
         approximate_year = 2020,
     )
-    state = _rinex_receiver_state()
+    # With the ionosphere model, which RINEX 4 moved out of the header.
+    data = _gps_lnav_data(;
+        α_0 = 1e-8,
+        α_1 = 0.0,
+        α_2 = 0.0,
+        α_3 = 0.0,
+        β_0 = 9e4,
+        β_1 = 0.0,
+        β_2 = 0.0,
+        β_3 = 0.0,
+    )
+    state = _rinex_receiver_state(; data)
     # Repeated chunks offer the same ephemeris again and again; RINEXParser must write it
     # exactly once, which is what makes it safe to forward every decoded message.
     for chunk = 1:5
@@ -1214,8 +1255,19 @@ end
     records = filter(line -> startswith(line, "G"), lines[(header_end+1):end])
     @test length(records) == 1
     @test startswith(only(records), "G13 2020 09 24 00 00 00")
-    # One epoch line plus the seven broadcast-orbit lines of a GPS record.
-    @test length(lines) - header_end == 8
+    @test parse(Float64, first(lines)[1:9]) == version
+    record_headers = filter(startswith("> "), lines)
+    in_header = any(line -> occursin("IONOSPHERIC CORR", line), lines[1:header_end])
+    if version == 4.02
+        @test count(startswith("> EPH G13 LNAV"), record_headers) == 1
+        @test count(startswith("> ION G13 LNAV"), record_headers) == 1
+        @test !in_header
+    else
+        @test isempty(record_headers)
+        @test in_header
+        # One epoch line plus the seven broadcast-orbit lines of a GPS record.
+        @test length(lines) - header_end == 8
+    end
 end
 
 @testset "RINEX files are named by the long filename convention" begin
@@ -1329,6 +1381,14 @@ end
         RinexConfig(; obs_file = :convension),
     )
     @test_throws ArgumentError GNSSReceiver.rinex_config(RinexConfig(; nav_file = :latest))
+    # Nor does a RINEX version RINEXParser does not write.
+    unknown_version = RinexConfig(; version = 4.0, directory = mktempdir())
+    @test_throws ArgumentError GNSSReceiver.RinexLogger(
+        unknown_version,
+        ((GPSL1CA(),),),
+        (0.0Hz,),
+    )
+    @test isempty(readdir(unknown_version.directory))
     @test GNSSReceiver.rinex_config(RinexConfig()) == RinexConfig()
     # Header metadata is written verbatim over the receiver's defaults, but the records the
     # receiver fills in itself, and fields the header does not have, are refused.
@@ -1443,5 +1503,8 @@ end
 
     # `write_rinex = true` is the same thing with the default paths.
     @test GNSSReceiver.rinex_config(true) == RinexConfig()
+    # Version 4 is opt-in until the next breaking release.
+    @test parse(Float64, first(obs_lines)[1:9]) == 3.05
+    @test parse(Float64, first(nav_lines)[1:9]) == 3.05
     @test isnothing(GNSSReceiver.rinex_config(false))
 end

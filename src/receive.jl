@@ -376,10 +376,10 @@ filter is doing through its `vector_tracking_status` and `vector_tracking_member
 Set `write_rinex = true` to additionally stream RINEX 3.05 observation and navigation files
 to disk while receiving — pseudorange, carrier phase, Doppler and C/N0 per epoch, plus the
 decoded broadcast ephemerides — named by the RINEX long filename convention. It is off by
-default; `write_rinex = RinexConfig(...)` configures the directory and names, the epoch
-interval and the header metadata (see [`RinexConfig`](@ref)), and [`RinexLogger`](@ref)
-documents how epochs are timed. RINEX output is independent of `extract`, so a custom
-payload does not disturb it.
+default; `write_rinex = RinexConfig(...)` configures the RINEX version, the directory and
+names, the epoch interval and the header metadata (see [`RinexConfig`](@ref)), and
+[`RinexLogger`](@ref) documents how epochs are timed. RINEX output is independent of
+`extract`, so a custom payload does not disturb it.
 
 The downconvert-and-correlator backend is auto-selected from the sample element type:
 `Complex{Int16}` inputs use Tracking's fast integer backend, which requires
@@ -441,7 +441,7 @@ function receive(
     # a custom payload — it must be read-only and return an immutable value, since the
     # `ReceiverState` it sees is mutated in place by the next chunk.
     extract = default_data_of_interest,
-    # RINEX 3.05 observation and navigation output: `false` (no files), `true` (the
+    # RINEX observation and navigation output: `false` (no files), `true` (the
     # `RinexConfig` defaults) or a `RinexConfig`. Independent of `extract` — the files are
     # written from the receiver state itself, so a custom payload does not disturb them.
     write_rinex::Union{Bool,RinexConfig} = false,
