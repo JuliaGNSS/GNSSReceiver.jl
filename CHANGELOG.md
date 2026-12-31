@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.0.1](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v8.0.0...v8.0.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **rinex:** leave out satellites lost since the solution ([9671385](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/9671385c5657ff0ca3bce26774e7813be6b41e31))
+
 # [8.0.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v7.1.0...v8.0.0) (2026-12-30)
 
 
