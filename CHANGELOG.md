@@ -1,5 +1,12 @@
 # Changelog
 
+# [8.1.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v8.0.1...v8.1.0) (2027-01-01)
+
+
+### Features
+
+* **rinex:** write RINEX 4.02 with RinexConfig(; version = 4.02) ([77d2bf2](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/77d2bf2f8b354dca612b79a57650fd9879b5cdb8))
+
 ## [8.0.1](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v8.0.0...v8.0.1) (2026-12-31)
 
 
