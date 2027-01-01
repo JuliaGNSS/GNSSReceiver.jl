@@ -49,8 +49,10 @@ its first fix — long after the files have to be open. So a file named by the c
 written to a temporary `*.rnx.part` file in `directory` and named when it is closed
 (RINEXParser's `RinexDirectory`): the observation file after its first epoch, the navigation
 file after the observation file of the same run, or after its first ephemeris where there is
-none. A rerun of the same recording lands on the same names and replaces the files. A file
-with no data to name it by — no epoch, or no navigation record — is not kept.
+none (in a 4.02 file without an ephemeris, after its first system message: an ionosphere,
+system time offset or Earth orientation record). A rerun of the same recording lands on the
+same names and replaces the files. A file with no data to name it by — no epoch, or no
+navigation record — is not kept.
 """
 Base.@kwdef struct RinexConfig
     directory::String = "."

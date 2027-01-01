@@ -767,8 +767,9 @@ signal for acquisition headroom and rechunks to the `chunk_time` processing leng
 backend on an Int16-native device, in which case `max_sample_amplitude` (the front-end
 full-scale) is required. It is ignored for float stream types.
 
-Set `write_rinex = true` (or a [`RinexConfig`](@ref)) to record RINEX 3.05 observation and
-navigation files alongside the live display; see [`receive`](@ref).
+Set `write_rinex = true` to record RINEX 3.05 observation and navigation files alongside the
+live display, or pass a [`RinexConfig`](@ref) to configure them, including RINEX 4.02 with
+`version = 4.02`; see [`receive`](@ref).
 """
 function gnss_receiver_gui(;
     signal = GPSL1CA(),
