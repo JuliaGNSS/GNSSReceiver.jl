@@ -1,5 +1,15 @@
 # Changelog
 
+## [8.1.1](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v8.1.0...v8.1.1) (2027-01-02)
+
+
+### Performance Improvements
+
+* **process:** look up signal groups at compile time ([a410ef5](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/a410ef5b2769ef415bacde16c18c4651eeae8860))
+* **receive:** look up signal groups at compile time ([7d2449a](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/7d2449abf2e75ae960f1f1b1a05b2b1b3bd169e8))
+* **rinex:** build observation epochs group by group ([a3a6332](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/a3a633229ac5f3b457d36f0f0b0201e2c4169c7d))
+* **rinex:** look up signal groups at compile time ([484ea2f](https://github.com/JuliaGNSS/GNSSReceiver.jl/commit/484ea2f36709e0ca50c59efc9ebc968bf808fd25))
+
 # [8.1.0](https://github.com/JuliaGNSS/GNSSReceiver.jl/compare/v8.0.1...v8.1.0) (2027-01-01)
 
 
