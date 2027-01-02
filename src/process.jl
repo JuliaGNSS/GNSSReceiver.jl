@@ -422,17 +422,28 @@ end
 function remove_lost_satellites(receiver_sat_states, track_state)
     for (group_key, group_sat_states) in pairs(receiver_sat_states)
         isempty(group_sat_states) && continue
-        tracked_prns = keys(get_tracked_sats(track_state, group_key))
-        for receiver_sat_state in group_sat_states
-            # A satellite in the vector loop is never removed here — the
-            # navigation filter keeps steering it through outages and decides
-            # itself when to release it.
-            if !is_in_lock(receiver_sat_state) &&
-               !receiver_sat_state.vector_controlled &&
-               receiver_sat_state.prn in tracked_prns
-                track_state =
-                    remove_satellite(track_state; prn = receiver_sat_state.prn, group_key)
-            end
+        track_state = remove_lost_satellites(group_sat_states, track_state, Val(group_key))
+    end
+    track_state
+end
+
+# One signal group's satellites. The groups' types differ, so each goes through a call of
+# its own, or every satellite's state would be copied to the heap.
+function remove_lost_satellites(
+    group_sat_states,
+    track_state,
+    group::Val{group_key},
+) where {group_key}
+    tracked_prns = keys(get_tracked_sats(track_state, group))
+    for receiver_sat_state in group_sat_states
+        # A satellite in the vector loop is never removed here — the
+        # navigation filter keeps steering it through outages and decides
+        # itself when to release it.
+        if !is_in_lock(receiver_sat_state) &&
+           !receiver_sat_state.vector_controlled &&
+           receiver_sat_state.prn in tracked_prns
+            track_state =
+                remove_satellite(track_state; prn = receiver_sat_state.prn, group_key)
         end
     end
     track_state
@@ -507,6 +518,9 @@ function update_all_receiver_sat_states(
     # values it needs, so no consumer holds a reference into this dictionary.
     new_vals = map(signals) do signal
         group_key = signal_group_key(signal)
+        # As a `Val`, or the closure below would look up every satellite under a `Symbol`
+        # known only at run time, which copies its state to the heap.
+        group = Val(group_key)
         group_states = receiver_sat_states[group_key]
         map!(group_states, group_states) do receiver_sat_state
             prn = receiver_sat_state.prn
@@ -516,7 +530,7 @@ function update_all_receiver_sat_states(
             # detectors even while out of (code) lock — the navigation filter
             # carries it through the outage and decides itself when to let it go.
             state = if is_in_lock(receiver_sat_state) || vector_controlled
-                sat_state = get_tracked_sat(track_state, group_key, prn)
+                sat_state = get_tracked_sat(track_state, group, prn)
                 loop_state = get_loop_state(sat_state)
                 ReceiverSatState(
                     prn,
@@ -592,12 +606,12 @@ is_released_for_cause(report, last_navigation_update_index) =
 updated_decoder(::VectorTrackingLoop, decoder, track_state, signal, prn) =
     something(get_decoder(track_state, ranging_signal(signal), prn), decoder)
 function updated_decoder(::AbstractTrackingLoop, decoder, track_state, signal, prn)
-    group_key = signal_group_key(signal)
+    group = Val(signal_group_key(signal))
     data_idx = data_signal_index(signal)
     decode!(
         decoder,
-        get_soft_bits(track_state, group_key, prn, data_idx),
-        get_num_bits(track_state, group_key, prn, data_idx),
+        get_soft_bits(track_state, group, prn, data_idx),
+        get_num_bits(track_state, group, prn, data_idx),
     )
 end
 
