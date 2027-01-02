@@ -1,6 +1,8 @@
 # The GNSS time the RINEX output works in: the raw transmit times and the receiver clock's
 # drift. The time systems' weeks, times of week and offsets are GNSSSignals'.
 
+# Inlined, as the type of the logger's `time_system` is known only at run time: on Julia 1.12 a
+# call on it would copy the decoder and the satellite's state to the heap.
 """
     uncorrected_transmit_time(decoder, signal, sat_state, time_system) -> Float64
 
@@ -14,7 +16,7 @@ on its own constellation's count, and RINEX differences them against one receive
 is brought onto the file's time system (`get_time_system_offset`): zero between GPS and
 Galileo time, but a BeiDou second of week reads 14 s lower, 4.2 million metres of range.
 """
-uncorrected_transmit_time(decoder, signal, sat_state, time_system) =
+@inline uncorrected_transmit_time(decoder, signal, sat_state, time_system) =
     PositionVelocityTime.calc_uncorrected_transmit_time(
         PositionVelocityTime.SignalObservation(decoder, signal, sat_state),
     ) + get_time_system_offset(get_time_system(signal), time_system)

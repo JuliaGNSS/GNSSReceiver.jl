@@ -113,18 +113,11 @@ function warn_interval_below_chunk(logger::RinexLogger)
     nothing
 end
 
-# Whether a satellite of the PVT solution can still be measured, `time_since_solution` [s]
-# after it. The solution is kept until the next one, so a satellite may have been lost since:
-# it is no longer tracked, or it was reacquired. Then it has been in lock for less time than
-# has passed, its decoder was reset, and its loops may not have settled again.
-function is_measurable_since_solution(
-    receiver_state,
-    group_key,
-    prn,
-    time_since_solution,
-)
-    prn in keys(get_tracked_sats(receiver_state.track_state, group_key)) || return false
-    sat_state = receiver_state.receiver_sat_states[group_key][prn]
+# Whether a tracked satellite of the PVT solution can still be measured, `time_since_solution`
+# [s] after it. The solution is kept until the next one, so a satellite may have been lost and
+# reacquired since. Then it has been in lock for less time than has passed, its decoder was
+# reset, and its loops may not have settled again.
+function is_measurable_since_solution(sat_state, time_since_solution)
     ustrip(s, sat_state.time_in_lock) > time_since_solution &&
         !isnothing(get_decoded_time_of_week(sat_state.decoder))
 end
@@ -133,7 +126,6 @@ end
 # the PVT solution that have been tracked without a break since. `nothing` if none is left.
 function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTiming)
     track_state = receiver_state.track_state
-    propagation = timing.propagation
     time_since_solution =
         ustrip(s, receiver_state.runtime) - logger.epoch_grid.solution_runtime
     # Group the per-signal observations by satellite: a satellite tracked on several signals
@@ -142,52 +134,20 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
     satellites = Dict{Tuple{Char,Int},Vector{Pair{String,ObsValue}}}()
     # The satellites of the PVT solution had a decoded time of week, and so a transmit time
     # and a pseudorange.
-    for (group_key, prn) in keys(receiver_state.pvt.observations)
+    for (group_key, sat_states) in pairs(receiver_state.receiver_sat_states)
         layout = get(logger.layouts, group_key, nothing)
         isnothing(layout) && continue
-        is_measurable_since_solution(
-            receiver_state,
-            group_key,
-            prn,
-            time_since_solution,
-        ) || continue
-        sat_state = get_tracked_sat(track_state, group_key, prn)
-        decoder = receiver_state.receiver_sat_states[group_key][prn].decoder
-        # Doppler on GNSS time, the receiver oscillator's common-mode offset removed, as the
-        # epochs, pseudoranges and phases are.
-        doppler =
-            ustrip(Hz, get_carrier_doppler(sat_state)) +
-            relative_clock_drift(receiver_state.pvt) * layout.center_frequency
-        # In dB-Hz, the unit of the S observable. An estimate that has not converged is not
-        # finite, which RINEXParser writes blank.
-        cn0 = ustrip(estimate_cn0(sat_state, RANGING_SIGNAL_INDEX))
-        ssi = signal_strength_indicator(cn0)
-
-        # A difference of nearby times of week: one of absolute seconds would quantize the
-        # range to tens of metres.
-        transmit_time =
-            uncorrected_transmit_time(decoder, layout.signal, sat_state, logger.time_system)
-        range = fold_week_crossover(timing.receive_time - transmit_time) * SPEED_OF_LIGHT
-        # Carried onto the steered epoch at its own rate, `-λ·f_d`.
-        pseudorange = range - wavelength(layout) * doppler * propagation
-
-        observations = get!(
-            () -> Pair{String,ObsValue}[],
+        add_observations!(
             satellites,
-            (layout.satellite_system, prn),
+            logger,
+            receiver_state.pvt,
+            get_tracked_sats(track_state, group_key),
+            sat_states,
+            layout,
+            group_key,
+            timing,
+            time_since_solution,
         )
-        codes = layout.codes
-        push!(observations, codes.C => ObsValue(pseudorange; ssi))
-        # A satellite whose carrier loop measures no phase now has no arc; its phase field
-        # stays blank.
-        accumulator = get(logger.accumulators, (group_key, prn), nothing)
-        if !isnothing(accumulator)
-            phase, lli =
-                carrier_phase!(accumulator, logger, layout, range, doppler, propagation)
-            push!(observations, codes.L => ObsValue(phase; lli, ssi))
-        end
-        push!(observations, codes.D => ObsValue(doppler))
-        push!(observations, codes.S => ObsValue(cn0))
     end
     isempty(satellites) && return nothing
 
@@ -206,6 +166,73 @@ function build_obs_epoch(logger::RinexLogger, receiver_state, timing::ObsEpochTi
         ) for (satellite_system, prn) in sort!(collect(keys(satellites)))
     ]
     ObsEpoch(time, sats; fractional_second)
+end
+
+# Add the observations of one signal group's satellites to `satellites`: those of the PVT
+# solution that are still tracked. The groups' types differ, so each goes through a call of its
+# own, or every satellite's state would be copied to the heap several times.
+function add_observations!(
+    satellites,
+    logger,
+    pvt,
+    tracked_sats,
+    sat_states,
+    layout,
+    group_key,
+    timing,
+    time_since_solution,
+)
+    for sat_state in tracked_sats
+        prn = get_prn(sat_state)
+        haskey(pvt.observations, (group_key, prn)) || continue
+        receiver_sat_state = sat_states[prn]
+        is_measurable_since_solution(receiver_sat_state, time_since_solution) || continue
+        decoder = receiver_sat_state.decoder
+        # Doppler on GNSS time, the receiver oscillator's common-mode offset removed, as the
+        # epochs, pseudoranges and phases are.
+        doppler =
+            ustrip(Hz, get_carrier_doppler(sat_state)) +
+            relative_clock_drift(pvt) * layout.center_frequency
+        # In dB-Hz, the unit of the S observable. An estimate that has not converged is not
+        # finite, which RINEXParser writes blank.
+        cn0 = ustrip(estimate_cn0(sat_state, RANGING_SIGNAL_INDEX))
+        ssi = signal_strength_indicator(cn0)
+
+        # A difference of nearby times of week: one of absolute seconds would quantize the
+        # range to tens of metres.
+        # The signal is the satellite's rather than `layout.signal`, whose type is abstract.
+        transmit_time = uncorrected_transmit_time(
+            decoder,
+            get_signal(sat_state, RANGING_SIGNAL_INDEX),
+            sat_state,
+            logger.time_system,
+        )
+        range = fold_week_crossover(timing.receive_time - transmit_time) * SPEED_OF_LIGHT
+        # Carried onto the steered epoch at its own rate, `-λ·f_d`.
+        pseudorange = range - wavelength(layout) * doppler * timing.propagation
+
+        observations =
+            get!(() -> Pair{String,ObsValue}[], satellites, (layout.satellite_system, prn))
+        codes = layout.codes
+        push!(observations, codes.C => ObsValue(pseudorange; ssi))
+        # A satellite whose carrier loop measures no phase now has no arc; its phase field
+        # stays blank.
+        accumulator = get(logger.accumulators, (group_key, prn), nothing)
+        if !isnothing(accumulator)
+            phase, lli = carrier_phase!(
+                accumulator,
+                logger,
+                layout,
+                range,
+                doppler,
+                timing.propagation,
+            )
+            push!(observations, codes.L => ObsValue(phase; lli, ssi))
+        end
+        push!(observations, codes.D => ObsValue(doppler))
+        push!(observations, codes.S => ObsValue(cn0))
+    end
+    nothing
 end
 
 # The carrier phase [cycles] of an arc and its loss-of-lock indicator: the negated beat phase

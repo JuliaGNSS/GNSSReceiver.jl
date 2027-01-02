@@ -88,6 +88,71 @@ _least_allocated(f) = minimum(_ -> (@allocated f()), 1:10)
     end < 500
 end
 
+# The state with a decoded time of week for every satellite and a PVT solution of them all.
+function _two_group_solution_state(num_sats)
+    state = _two_group_state(num_sats)
+    for sat_states in state.receiver_sat_states, prn = 1:num_sats
+        sat_state = sat_states[prn]
+        data = sat_state.decoder.data
+        data = @set data.TOW = 82596
+        decoder = GNSSDecoderState(
+            sat_state.decoder;
+            data,
+            raw_data = data,
+            num_bits_since_time_reference = 0,
+        )
+        sat_state = @set sat_state.decoder = decoder
+        sat_states[prn] = @set sat_state.time_in_lock = 10.0u"s"
+    end
+    observed = [(get_signal_id(signal), prn) for signal in _TWO_GROUPS for prn = 1:num_sats]
+    residuals = PositionVelocityTime.ObservationResiduals(
+        Geodesy.ECEF(1.5e7, 1.2e7, 1.8e7),
+        82596.0u"s",
+        0.1u"m",
+        0.0u"m/s",
+    )
+    @set state.pvt = PositionVelocityTime.PVTSolution(;
+        position = Geodesy.ECEF(4.1e6, 6.0e5, 4.8e6),
+        observations = Dictionary(observed, fill(residuals, length(observed))),
+        reference_system = GNSSSignals.GPST(),
+    )
+end
+
+# The observation epoch of `state`, 70 ms after the satellites transmitted.
+function _build_two_group_epoch(logger, state)
+    logger.epoch_grid.solution_runtime = ustrip(u"s", state.runtime)
+    timing = GNSSReceiver.ObsEpochTiming(2124, 82596.0, 82596.07, 0.0)
+    GNSSReceiver.build_obs_epoch(logger, state, timing)
+end
+
+@testset "An observation epoch copies no satellite to the heap" begin
+    few, many = 4, 16
+    allocated(num_sats) = begin
+        state = _two_group_solution_state(num_sats)
+        logger = _two_group_logger()
+        @test length(_build_two_group_epoch(logger, state).satellites) == 2 * num_sats
+        bytes = _least_allocated(() -> _build_two_group_epoch(logger, state))
+        close(logger)
+        bytes
+    end
+    # The observations themselves take under 1 kB for each satellite, and looking the
+    # satellites up under a key known only at run time took over ten times that.
+    @test (allocated(many) - allocated(few)) / ((many - few) * length(_TWO_GROUPS)) < 2000
+end
+
+@testset "An observation epoch holds the solution's satellites that are still tracked" begin
+    state = _two_group_solution_state(3)
+    gps, galileo = map(get_signal_id, _TWO_GROUPS)
+    # GPS 1 is no longer tracked, and Galileo 2 is tracked but not in the solution.
+    state = @set state.track_state =
+        remove_satellite(state.track_state; prn = 1, group_key = gps)
+    delete!(state.pvt.observations, (galileo, 2))
+    logger = _two_group_logger()
+    epoch = _build_two_group_epoch(logger, state)
+    close(logger)
+    @test [(sat.satellite_system, sat.prn) for sat in epoch.satellites] == [('E', 1), ('E', 3), ('G', 2), ('G', 3)]
+end
+
 @testset "Satellites of several groups are kept apart" begin
     state = _two_group_state(3)
     gps, galileo = map(get_signal_id, _TWO_GROUPS)
