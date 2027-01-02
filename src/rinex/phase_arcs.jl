@@ -12,7 +12,7 @@
 # decoder synchronised within it (`arc_polarity`).
 
 """
-    carrier_polarity(track_state, group_key, prn, layout::RinexSignalLayout, decoder) -> Int8
+    carrier_polarity(track_state, group, prn, layout::RinexSignalLayout, decoder) -> Int8
 
 The polarity of the incoming carrier against the replica: `1` where the replica is on it,
 `-1` where the Costas loop locked half a cycle off it, `0` where it is not known.
@@ -24,12 +24,15 @@ both have to be known. In the vector loop the prompts are decoded on the replica
 residual PLL's correction, so the same rule holds for the beat phase that includes it. The
 convention is GNSSDecoder's, a positive soft bit for a 0 bit.
 """
-function carrier_polarity(track_state, group_key, prn, layout::RinexSignalLayout, decoder)
+function carrier_polarity(track_state, group, prn, layout::RinexSignalLayout, decoder)
     if is_dataless_with_secondary_code(layout.signal)
-        return get_bit_polarity(track_state, group_key, prn, RANGING_SIGNAL_INDEX)
+        return get_bit_polarity(track_state, group, prn, RANGING_SIGNAL_INDEX)
     end
     isnothing(get_decoded_time_of_week(decoder)) && return Int8(0)
-    bit_polarity = get_bit_polarity(track_state, group_key, prn, layout.data_index)
+    # The data signal is always the last of its group (see `data_signal_index`). An index
+    # known only at run time would copy the satellite's signals to the heap.
+    sat_state = get_tracked_sat(track_state, group, prn)
+    bit_polarity = get_bit_polarity(last(get_signals(sat_state)))
     Int8(bit_polarity * (decoder.is_polarity_inverted ? -1 : 1))
 end
 
@@ -111,71 +114,91 @@ vector_min_tracking_cn0(::AbstractTrackingLoop) = -Inf * dBHz
 # Keep one accumulator per tracked, in-lock satellite up to date, and forget the arcs that
 # ended so their next appearance starts a fresh, loss-of-lock-flagged one.
 function update_carrier_phases!(logger::RinexLogger, receiver_state, runtime)
-    track_state = receiver_state.track_state
     for (group_key, sat_states) in pairs(receiver_state.receiver_sat_states)
         layout = get(logger.layouts, group_key, nothing)
         isnothing(layout) && continue
-        for sat_state in get_tracked_sats(track_state, group_key)
-            prn = get_prn(sat_state)
-            (haskey(sat_states, prn) && is_in_lock(sat_states[prn])) || continue
-            key = (group_key, prn)
-            decoder = sat_states[prn].decoder
-            # Read on every chunk, so a preamble is seen whether or not an arc is running.
-            synced_at = note_decoder_sync!(logger, key, decoder, runtime)
-            loop_state = get_loop_state(sat_state)
-            vector_controlled = get_carrier_loop_stage(loop_state) == VECTOR_LOOP
-            phase_locked = is_phase_locked(loop_state)
-            signal_present =
-                estimate_cn0(sat_state, RANGING_SIGNAL_INDEX) >=
-                vector_min_tracking_cn0(get_tracking_loop(track_state))
-            previous = get(logger.accumulators, key, nothing)
-            # Left unadvanced, an arc ends below.
-            measurable = phase_measurable(
-                previous,
-                phase_locked,
-                vector_controlled,
-                signal_present,
-                runtime,
-            )
-            measurable || continue
-
-            # Tracking counts the carrier phase the replica accumulated from the carrier
-            # Doppler, every cycle; `get_carrier_phase` reports the replica's phase wrapped
-            # into one cycle, which a new arc takes its fraction from. In the vector loop
-            # the replica's phase is the NCO's, which the navigation filter sets; the
-            # correction, in cycles too, brings it onto the carrier.
-            accumulated = get_accumulated_carrier_phase(sat_state)
-            correction = calc_carrier_phase_correction(track_state, group_key, prn)
-            polarity = carrier_polarity(track_state, group_key, prn, layout, decoder)
-
-            arc_start = isnothing(previous) ? runtime : previous.start_runtime
-            known_polarity = arc_polarity(polarity, layout, synced_at, arc_start)
-            continues =
-                !isnothing(previous) &&
-                continues_arc(previous, known_polarity, vector_controlled)
-            if continues
-                take_polarity!(previous, known_polarity)
-                previous.unlocked_time =
-                    phase_locked ? 0.0 :
-                    previous.unlocked_time + (runtime - previous.runtime)
-                advance!(previous, accumulated, runtime, logger.chunk_count)
-                previous.correction = correction
-                previous.vector_controlled = vector_controlled
-            elseif phase_locked
-                logger.accumulators[key] = CarrierPhaseAccumulator(
-                    get_carrier_phase(sat_state),
-                    accumulated,
-                    runtime,
-                    logger.chunk_count;
-                    intermediate_frequency = layout.intermediate_frequency,
-                    polarity = arc_polarity(polarity, layout, synced_at, runtime),
-                    correction,
-                    vector_controlled,
-                )
-            end
-        end
+        update_carrier_phases!(
+            logger,
+            receiver_state.track_state,
+            sat_states,
+            layout,
+            Val(group_key),
+            runtime,
+        )
     end
     # Anything not advanced on this chunk lost lock, so its arc ended.
     filter!(pair -> last(pair).last_chunk == logger.chunk_count, logger.accumulators)
+    nothing
+end
+
+# One signal group's satellites. The groups' types differ, so each goes through a call of
+# its own, with its key as a `Val`: looked up under a `Symbol` known only at run time, every
+# satellite's state would be copied to the heap several times per chunk.
+function update_carrier_phases!(
+    logger::RinexLogger,
+    track_state,
+    sat_states,
+    layout,
+    group::Val{group_key},
+    runtime,
+) where {group_key}
+    for sat_state in get_tracked_sats(track_state, group)
+        prn = get_prn(sat_state)
+        (haskey(sat_states, prn) && is_in_lock(sat_states[prn])) || continue
+        key = (group_key, prn)
+        decoder = sat_states[prn].decoder
+        # Read on every chunk, so a preamble is seen whether or not an arc is running.
+        synced_at = note_decoder_sync!(logger, key, decoder, runtime)
+        loop_state = get_loop_state(sat_state)
+        vector_controlled = get_carrier_loop_stage(loop_state) == VECTOR_LOOP
+        phase_locked = is_phase_locked(loop_state)
+        signal_present =
+            estimate_cn0(sat_state, RANGING_SIGNAL_INDEX) >=
+            vector_min_tracking_cn0(get_tracking_loop(track_state))
+        previous = get(logger.accumulators, key, nothing)
+        # Left unadvanced, an arc ends below.
+        measurable = phase_measurable(
+            previous,
+            phase_locked,
+            vector_controlled,
+            signal_present,
+            runtime,
+        )
+        measurable || continue
+
+        # Tracking counts the carrier phase the replica accumulated from the carrier
+        # Doppler, every cycle; `get_carrier_phase` reports the replica's phase wrapped
+        # into one cycle, which a new arc takes its fraction from. In the vector loop
+        # the replica's phase is the NCO's, which the navigation filter sets; the
+        # correction, in cycles too, brings it onto the carrier.
+        accumulated = get_accumulated_carrier_phase(sat_state)
+        correction = calc_carrier_phase_correction(track_state, group, prn)
+        polarity = carrier_polarity(track_state, group, prn, layout, decoder)
+
+        arc_start = isnothing(previous) ? runtime : previous.start_runtime
+        known_polarity = arc_polarity(polarity, layout, synced_at, arc_start)
+        continues =
+            !isnothing(previous) &&
+            continues_arc(previous, known_polarity, vector_controlled)
+        if continues
+            take_polarity!(previous, known_polarity)
+            previous.unlocked_time =
+                phase_locked ? 0.0 : previous.unlocked_time + (runtime - previous.runtime)
+            advance!(previous, accumulated, runtime, logger.chunk_count)
+            previous.correction = correction
+            previous.vector_controlled = vector_controlled
+        elseif phase_locked
+            logger.accumulators[key] = CarrierPhaseAccumulator(
+                get_carrier_phase(sat_state),
+                accumulated,
+                runtime,
+                logger.chunk_count;
+                intermediate_frequency = layout.intermediate_frequency,
+                polarity = arc_polarity(polarity, layout, synced_at, runtime),
+                correction,
+                vector_controlled,
+            )
+        end
+    end
     nothing
 end
