@@ -166,26 +166,37 @@ function build_sat_data(receiver_state)
     track_state = receiver_state.track_state
     receiver_sat_states = receiver_state.receiver_sat_states
     sat_data = Dictionary{Tuple{Symbol,Int},_sat_data_value_type(track_state, receiver_sat_states)}()
-    for group_key in keys(receiver_sat_states)
-        sat_state_dict = receiver_sat_states[group_key]
-        for sat_state in get_tracked_sats(track_state, group_key)
-            prn = get_prn(sat_state)
-            insert!(
-                sat_data,
-                (group_key, prn),
-                SatelliteDataOfInterest(
-                    estimate_cn0(sat_state, RANGING_SIGNAL_INDEX),
-                    _ranging_prompt(sat_state),
-                    is_sat_healthy_at(sat_state_dict, prn),
-                    is_sat_vector_controlled_at(sat_state_dict, prn),
-                    is_sat_ranging_ready_at(sat_state_dict, prn),
-                    is_sat_in_lock_at(sat_state_dict, prn),
-                    sat_time_in_lock_at(sat_state_dict, prn),
-                ),
-            )
-        end
+    for (group_key, sat_state_dict) in pairs(receiver_sat_states)
+        insert_sat_data!(sat_data, track_state, sat_state_dict, Val(group_key))
     end
     sat_data
+end
+
+# One signal group's satellites. The groups' types differ, so each goes through a call of
+# its own, or every satellite's state would be copied to the heap.
+function insert_sat_data!(
+    sat_data,
+    track_state,
+    sat_state_dict,
+    group::Val{group_key},
+) where {group_key}
+    for sat_state in get_tracked_sats(track_state, group)
+        prn = get_prn(sat_state)
+        insert!(
+            sat_data,
+            (group_key, prn),
+            SatelliteDataOfInterest(
+                estimate_cn0(sat_state, RANGING_SIGNAL_INDEX),
+                _ranging_prompt(sat_state),
+                is_sat_healthy_at(sat_state_dict, prn),
+                is_sat_vector_controlled_at(sat_state_dict, prn),
+                is_sat_ranging_ready_at(sat_state_dict, prn),
+                is_sat_in_lock_at(sat_state_dict, prn),
+                sat_time_in_lock_at(sat_state_dict, prn),
+            ),
+        )
+    end
+    nothing
 end
 
 # The vector loop's members as of its latest navigation update, copied, since the vector
