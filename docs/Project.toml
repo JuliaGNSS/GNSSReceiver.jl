@@ -10,6 +10,12 @@ Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [compat]
 Documenter = "1"
+Downloads = "<0.0.1, 1.4"
+GNSSSignals = "5.0.0"
+PositionVelocityTime = "8.0.0"
+Tracking = "12.1.1"
+UnicodePlots = "3.9.0"
+Unitful = "1.29.0"
 
 [sources]
 GNSSReceiver = {path = ".."}
