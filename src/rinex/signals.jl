@@ -53,9 +53,6 @@ struct RinexSignalLayout
     # phase advances at `carrier_doppler + interm_freq`, so an arc takes the IF ramp out of
     # the replica's phase it starts from, to measure it against the receiver's oscillator.
     intermediate_frequency::Float64
-    # Index of the data signal among the group's tracked signals: its bit synchronizer and
-    # the decoder fed from it resolve the Costas half-cycle of the carrier phase.
-    data_index::Int
     # The correction [cycles] that aligns the phase with its band's reference signal,
     # `nothing` where it needs none (`rinex_phase_shift`).
     phase_shift::Union{Nothing,Float64}
@@ -125,7 +122,6 @@ function rinex_layout(band_signals::Tuple, interm_freqs::Tuple)
                 ranging,
                 ustrip(Hz, get_center_frequency(ranging)),
                 ustrip(Hz, interm_freq),
-                data_signal_index(signal),
                 rinex_phase_shift(satellite_system, codes.L),
             )
         end
